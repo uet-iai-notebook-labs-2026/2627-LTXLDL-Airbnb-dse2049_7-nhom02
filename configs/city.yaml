@@ -1,0 +1,12 @@
+# Đây là tệp config.yaml
+database:
+  host: "localhost"
+  port: 5432
+  username: "admin"
+
+file_paths:
+  input_data: "./data/raw_data.csv"
+  output_data: "./data/clean_data.csv"
+
+# YAML tự động nhận diện kiểu dữ liệu số và boolean (True/False)
+run_tests: true
