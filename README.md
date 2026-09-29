@@ -4,28 +4,28 @@
 **Môn học:** Lập trình xử lý dữ liệu (UET.DSE2049), học kỳ 1, năm học 2026–2027.
 **Đề bài chính thức:** [Bài tập lớn Inside Airbnb](https://courses.iaidev.com/programming-for-data-processing/2627-1/projects/project_airbnb.html)
 
-Phân tích thị trường Airbnb cho thành phố **<Tên thành phố chính>**.
+Phân tích thị trường Airbnb cho thành phố **Cape Town**.
 
 ---
 
 ## 1. Thông tin nhóm
 
-- **Mã lớp:** <TODO: Mã lớp>
-- **Tên/mã nhóm:** <TODO: Tên nhóm>
-- **Thành phố được phân công:** <TODO: Tên thành phố được phân công>
-- **Bên đặt hàng phân tích:** <TODO: Bên đặt hàng (chính quyền thành phố, quỹ đầu tư, hiệp hội du lịch...)>
-- **Bốn mốc dữ liệu:** <TODO: Bốn mốc dữ liệu theo đề bài (ví dụ: 2025-09-14, 2025-12-14, 2026-03-21, 2026-06-24)>
+- **Mã lớp:** DSE2049_7
+- **Tên/mã nhóm:** Nhóm 02
+- **Thành phố được phân công:** Cape Town
+- **Bên đặt hàng phân tích:** Chính quyền thành phố
 
 **Thành viên & Công việc phụ trách:**
 *(Yêu cầu: Mỗi thành viên phải tự giải thích được toàn bộ mã nguồn và số liệu mà nhóm đã nộp trong quá trình vấn đáp)*
 
-| Họ tên | MSSV | GitHub username | Công việc phụ trách |
-|---|---|---|---|
-| Đỗ Văn Thái | <TODO> | <TODO> | Thu thập dữ liệu và chuẩn bị, làm sạch dữ liệu |
-| Nguyễn Thị Hải Yến | <TODO> | <TODO> | Hoàn thiện KPI, insight, visualization |
-| Nguyễn Thị Ngọc Anh | <TODO> | <TODO> | Đảm bảo chất lượng và độ sạch của dữ liệu (QA) |
-| Trần Thanh An | <TODO> | <TODO> | Sử dụng LLM biến review thành dữ liệu có cấu trúc, đảm bảo AI chính xác, tin cậy |
-| Đồng Xuân Vũ | <TODO> | <TODO> | Kết nối các thành phần, đảm bảo hệ thống hoạt động ổn định, kiểm chứng |
+| Họ tên | MSSV | Công việc phụ trách |
+|---|---|---|
+| Đỗ Văn Thái | 25024167 | Thu thập dữ liệu và chuẩn bị, làm sạch dữ liệu |
+| Đồng Xuân Vũ | 25024177 | Kết nối các thành phần, đảm bảo hệ thống hoạt động ổn định, kiểm chứng |
+| Nguyễn Thị Hải Yến | 25024180 | Hoàn thiện KPI, insight, visualization |
+| Nguyễn Thị Ngọc Anh | 25024068 | Đảm bảo chất lượng và độ sạch của dữ liệu (QA) |
+| Trần Thanh An | 25024062 | Sử dụng LLM biến review thành dữ liệu có cấu trúc, đảm bảo AI chính xác, tin cậy |
+
 
 ---
 
@@ -71,7 +71,6 @@ source .venv/bin/activate
 
 ### Bước 3: Cài đặt thư viện
 ```bash
-python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 ```
 
