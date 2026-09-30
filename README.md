@@ -15,8 +15,6 @@ Phân tích thị trường Airbnb cho thành phố **Cape Town**.
 - **Thành phố được phân công:** Cape Town
 - **Bên đặt hàng phân tích:** Chính quyền thành phố
 
-**Thành viên & Công việc phụ trách:**
-*(Yêu cầu: Mỗi thành viên phải tự giải thích được toàn bộ mã nguồn và số liệu mà nhóm đã nộp trong quá trình vấn đáp)*
 
 | Họ tên | MSSV | Công việc phụ trách |
 |---|---|---|
@@ -31,10 +29,10 @@ Phân tích thị trường Airbnb cho thành phố **Cape Town**.
 
 ## 2. Môi trường đã kiểm thử
 
-- **Hệ điều hành:** <vd Windows 11 23H2 / macOS 14.5 / Ubuntu 22.04>
-- **Kiến trúc máy:** <vd x86_64 / arm64>
-- **Phiên bản Python:** Xem file `.python-version` (cài bằng `pyenv` hoặc `uv`)
-- **Công cụ cài thư viện:** <vd pip 24.0 + venv>
+- **Hệ điều hành:** Windows 11 25H2
+- **Kiến trúc máy:** AMD64
+- **Phiên bản Python:** 3.12.2
+- **Công cụ quản lý thư viện:** pip + venv
 
 ---
 
@@ -44,13 +42,13 @@ Phân tích thị trường Airbnb cho thành phố **Cape Town**.
 Xem phiên bản trong `.python-version`. Có 3 cách:
 
 **Cách A - dùng `pyenv` (Khuyến nghị nếu máy chưa có Python đúng bản):**
-```bash
-pyenv install $(cat .python-version)
-pyenv local $(cat .python-version)
+``` terminal
+pyenv install 3.12.2
+pyenv local 3.12.2
 ```
 
 **Cách B - dùng `uv` (Nhanh, tự tải Python nếu thiếu):**
-```bash
+``` terminal
 uv python install
 ```
 
@@ -59,8 +57,7 @@ Bỏ qua bước này, chỉ cần đảm bảo lệnh `python --version` khớp
 
 ### Bước 2: Tạo môi trường ảo (Virtual Environment)
 ```bash
-python -m venv .venv
-
+py -3.12 -m venv .venv          
 # Kích hoạt môi trường ảo:
 # Trên Windows (PowerShell):
 .venv\Scripts\Activate.ps1
@@ -118,18 +115,9 @@ python run_pipeline.py --config configs/<city>.yaml --skip-llm
 
 ---
 
-## 6. Tự kiểm tra trước khi nộp (Checklist)
 
-Để đảm bảo quy trình đạt chuẩn chấm điểm, nhóm cần thực hiện mô phỏng:
-- [ ] Thành viên khác trong nhóm (hoặc tự tạo folder mới) clone repo về máy.
-- [ ] Cài đặt môi trường sạch tuân thủ đúng Mục 3 (Không copy thư mục `.venv` hay `.env` cũ).
-- [ ] Chạy pipeline: `python run_pipeline.py --config configs/<city>.yaml --skip-llm` **mà không cần cấu hình khoá API**.
-- [ ] Đảm bảo toàn bộ số liệu KPI, báo cáo QA, và hình vẽ sinh ra khớp hoàn toàn với báo cáo `.pdf` đã nộp.
-- [ ] Đảm bảo dữ liệu thô (raw) được script `src/download.py` tự động tải từ Inside Airbnb (có báo lỗi nếu thiếu file).
 
----
-
-## 7. Cấu trúc thư mục của dự án
+## 6. Cấu trúc thư mục của dự án
 
 Tuân thủ nghiêm ngặt theo yêu cầu từ đề bài:
 ```text
@@ -137,7 +125,7 @@ Tuân thủ nghiêm ngặt theo yêu cầu từ đề bài:
 ├── configs/              # Các tệp cấu hình YAML (chứa dataRoot, snapshots, biến QA/KPI/LLM)
 │   └── <city>.yaml
 ├── data/
-│   ├── raw/              # Dữ liệu thô tải từ Inside Airbnb (TUYỆT ĐỐI KHÔNG COMMIT, nằm trong .gitignore)
+│   ├── raw/              # Dữ liệu thô tải từ Inside Airbnb 
 │   ├── processed/        # Dữ liệu sạch, bảng kpi_*.csv, và llm_cache.jsonl (Commit vì < 50MB)
 │   └── samples/          # Tập mẫu để test + gold_labels.csv (≥100 nhãn gán bằng tay)
 ├── src/                  # Mã nguồn tách module:
@@ -149,28 +137,13 @@ Tuân thủ nghiêm ngặt theo yêu cầu từ đề bài:
 │   ├── evaluate.py       # Đánh giá LLM vs baseline trên gold_labels.csv (tính Accuracy/F1)
 │   └── viz.py            # Render hình ảnh tự động
 ├── figures/              # Biểu đồ/đồ thị được lưu tự động (không vẽ tay)
-├── reports/              # Lưu trữ report.pdf (tối đa 10 trang), slides.pdf, qa_report.csv
+├── reports/              # Lưu trữ report.pdf, slides.pdf, qa_report.csv
 ├── notebooks/            # (Tùy chọn) Chứa các file Jupyter Notebook dùng để EDA, khảo sát nháp
 ├── run_pipeline.py       # (Entry point) Lệnh duy nhất để kích hoạt tuần tự toàn bộ các module src/
-├── .python-version       # Ghi nhận chính xác 1 dòng phiên bản Python đã test (VD: 3.10.12)
+├── .python-version       # Ghi nhận chính xác 1 dòng phiên bản Python đã test 
 ├── .env.example          # Template biến môi trường
 ├── .gitignore            # Chặn data/raw/, .venv/, .env
 ├── AI_USAGE.md           # BẮT BUỘC: Nhật ký khai báo rõ ràng cách sử dụng AI, prompt, và công cụ
 ├── README.md             # Tài liệu dự án (File này)
 └── requirements.txt      # Khóa cứng (pinned) các thư viện cần thiết
 ```
-
----
-
-## 8. Quy định nộp bài
-
-- Commit và push thường xuyên từ đầu kỳ để lưu vết phân công công việc.
-- Cập nhật liên tục file `AI_USAGE.md` (giấu/khai man sẽ vi phạm quy chế minh bạch AI của môn học).
-- **Mốc 2 (Nộp bản cuối):** Tạo tag và push lên nhánh chính:
-
-```bash
-git tag final
-git push origin final
-```
-
-- Ghi lại **commit SHA** của tag `final` vào báo cáo kỹ thuật. Vấn đáp cá nhân theo chế độ ĐÓNG (không dùng AI, độc lập bảo vệ code và số liệu).

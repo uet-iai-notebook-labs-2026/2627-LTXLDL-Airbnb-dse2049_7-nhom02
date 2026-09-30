@@ -218,3 +218,4 @@ __marimo__/
 .streamlit/secrets.toml
 
 # Bo qua du lieu tho Airbnb cua mon hoc
+data/raw/
