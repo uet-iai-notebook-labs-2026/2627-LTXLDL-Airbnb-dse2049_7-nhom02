@@ -1,0 +1,26 @@
+# Cấu hình cho thành phố Cape Town 
+city: "Cape Town"
+country: "South Africa"
+currency: "ZAR"
+dataset_code: "DSE2049-C07-G02-cape-town"
+base_url: "https://data.insideairbnb.com/south-africa/wc/cape-town/"
+
+data_root: "./data/raw"
+
+# Bốn mốc dữ liệu
+snapshots:
+  - "2025-09-28"
+  - "2025-12-29"
+  - "2026-03-30"
+  - "2026-06-29"
+
+# Bốn file cần tải
+files:
+  - "listings.csv"
+  - "visualisations/neighbourhoods.geojson"
+  - "calendar.csv"
+  - "reviews.csv"
+# Cấu hình thêm (sẽ được dùng bởi pipeline)
+qa: {}
+llm: {}
+kpi: {}

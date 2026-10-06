@@ -1,4 +1,4 @@
-# 2627-LTXLDL-Airbnb-<TenNhom>
+# 2627-LTXLDL-Airbnb-Nhom02
 
 **Bài tập lớn cuối kỳ — Inside Airbnb**
 **Môn học:** Lập trình xử lý dữ liệu (UET.DSE2049), học kỳ 1, năm học 2026–2027.
@@ -10,10 +10,18 @@ Phân tích thị trường Airbnb cho thành phố **Cape Town**.
 
 ## 1. Thông tin nhóm
 
+<<<<<<< Updated upstream
 - **Mã lớp:** DSE2049_7
 - **Tên/mã nhóm:** Nhóm 02
 - **Thành phố được phân công:** Cape Town
 - **Bên đặt hàng phân tích:** Chính quyền thành phố
+=======
+- **Mã lớp:** UET.DSE2049 7
+- **Tên/mã nhóm:** Nhóm 2
+- **Thành phố được phân công:** Cape Town
+- **Bên đặt hàng phân tích:** <TODO: Bên đặt hàng (chính quyền thành phố, quỹ đầu tư, hiệp hội du lịch...)>
+- **Bốn mốc dữ liệu:** 2025-09-28, 2025-12-29, 2026-03-30, 2026-06-29
+>>>>>>> Stashed changes
 
 
 | Họ tên | MSSV | Công việc phụ trách |
