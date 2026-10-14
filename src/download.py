@@ -1,8 +1,7 @@
-<<<<<<< Updated upstream
-=======
 import os
 import requests
 import yaml
+import pandas as pd
 from pathlib import Path
 
 def download_file(url, file_path):
@@ -15,12 +14,12 @@ def download_file(url, file_path):
         #Gửi yêu cầu lấy dữ liệu tới http
         response = requests.get(url, stream = True)
         response.raise_for_status()
-
+        
         with open(file_path, 'wb') as f:
-            #load từng 8kb một, ghi vào file_path
-            for chunk in response.iter_content(chunk_size = 8192):
+            for chunk in response.iter_content(chunk_size = 8194):
                 f.write(chunk)
-            print(f"Tải thành công {file_path}")
+        print(f"Tải thành công {file_path}")
+
     except Exception as e:
         print(f"Lỗi: {e}")
 
@@ -51,6 +50,8 @@ def main():
             file_url = f"{base_url}{snapshot}/{sub_path}"
             download_file(file_url, file_path)
 
+    
+
 if __name__ == "__main__":
     main()
 
@@ -65,12 +66,3 @@ if __name__ == "__main__":
 
 
 
-
-
-
-
-
-
-
-
->>>>>>> Stashed changes
