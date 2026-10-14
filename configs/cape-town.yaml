@@ -6,6 +6,7 @@ dataset_code: "DSE2049-C07-G02-cape-town"
 base_url: "https://data.insideairbnb.com/south-africa/wc/cape-town/"
 
 data_root: "./data/raw"
+data_processed : "./data/processed"
 
 # Bốn mốc dữ liệu
 snapshots:
@@ -20,7 +21,17 @@ files:
   - "visualisations/neighbourhoods.geojson"
   - "calendar.csv"
   - "reviews.csv"
-# Cấu hình thêm (sẽ được dùng bởi pipeline)
+
+guide_file: "./data/samples/guide_for_project.xlsx"
+sheets:
+  listing: "Listing"
+  review: "Review"
+  area: "Vùng"
+
+class: "UET.DSE2049 7"
+group: "2"
+dataset_code: "DSE2049-C07-G02-cape-town"
+
 qa: {}
 llm: {}
 kpi: {}
