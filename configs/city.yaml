@@ -1,0 +1,275 @@
+# Cấu hình cho thành phố Cape Town 
+city: "Cape Town"
+country: "South Africa"
+currency: "ZAR"
+dataset_code: "DSE2049-C07-G02-cape-town"
+base_url: "https://data.insideairbnb.com/south-africa/wc/cape-town/"
+
+data_root: "./data/raw"
+data_processed : "./data/processed"
+
+# Bốn mốc dữ liệu
+snapshots:
+  - "2025-09-28"
+  - "2025-12-29"
+  - "2026-03-30"
+  - "2026-06-29"
+
+# Bốn file cần tải
+files:
+  - "listings.csv.gz"
+  - "visualisations/neighbourhoods.geojson"
+  - "calendar.parquet.gz"
+  - "reviews.csv.gz"
+
+guide_file_url: "https://docs.google.com/spreadsheets/d/1xaMiF78Ta90IWm2oHESKD35IHCGEcOMbGiYfUbmiwxA/export?format=xlsx"
+guide_file_path: "./data/raw/guide_file.xlsx"
+
+sheets:
+  listing: "Listing"
+  review: "Review"
+  area: "Vùng"
+
+class: "UET.DSE2049 7"
+group: "2"
+dataset_code: "DSE2049-C07-G02-cape-town"
+
+filted_file:
+  - "listing.parquet"
+  - "review.parquet"
+  - "calendar.parquet"
+  - "handle_label.parquet"
+  - "llm_label.parquet"
+
+required_columns:
+  listings:
+    - "id"
+    - "last_scraped"
+    - "latitude"
+    - "longitude"
+    - "neighbourhood_cleansed"
+    - "neighbourhood_group_cleansed"
+    - "analysis_area"
+    - "price"
+    - "estimated_revenue_l365d"
+    - "estimated_occupancy_l365d"
+    - "room_type"
+    - "property_type"
+    - "accommodates"
+    - "bedrooms"
+    - "beds"
+    - "amenities"
+    - "host_id"
+    - "host_name"
+    - "host_about"
+    - "host_location"
+    - "host_is_superhost"
+    - "host_identity_verified"
+    - "host_has_profile_pic"
+    - "host_verifications"
+    - "host_response_time"
+    - "host_response_rate"
+    - "host_listings_count"
+    - "host_total_listings_count"
+    - "calculated_host_listings_count"
+    - "calculated_host_listings_count_entire_homes"
+    - "calculated_host_listings_count_private_rooms"
+    - "calculated_host_listings_count_shared_rooms"
+    - "instant_bookable"
+    - "has_availability"
+    - "availability_365"
+    - "minimum_nights"
+    - "maximum_nights"
+    - "minimum_nights_avg_ntm"
+    - "number_of_reviews"
+    - "number_of_reviews_ltm"
+    - "number_of_reviews_l30d"
+    - "first_review"
+    - "review_scores_rating"
+    - "review_scores_accuracy"
+    - "review_scores_cleanliness"
+    - "review_scores_checkin"
+    - "review_scores_communication"
+    - "review_scores_location"
+    - "review_scores_value"
+    - "description"
+    - "neighborhood_overview"
+    - "license"
+
+  calendar:
+    - "listing_id"
+    - "date"
+    - "available"
+    - "minimum_nights"
+    - "maximum_nights"
+
+  reviews:
+    - "listing_id"
+    - "id"
+    - "date"
+    - "reviewer_id"
+    - "reviewer_name"
+    - "comments"
+
+  neighbourhoods:
+    - "neighbourhood"
+    - "neighbourhood_group"
+
+qa: {}
+llm: {}
+
+kpi:
+  kpi_1:
+    name: "Tốc độ tăng trưởng số listing theo ngày"
+    description: "Đo lường số lượng listing hoạt động mới theo thời gian và tốc độ mở rộng thị trường"
+    tables:
+      listings:
+        columns:
+          - "id"                      # Đếm listing duy nhất, so sánh giữa các snapshot
+          - "last_scraped"            # Mốc thời gian snapshot
+          - "first_review"            # Ước lượng ngày bắt đầu hoạt động
+          - "has_availability"        # Loại phòng không hoạt động
+          - "availability_365"        # Đánh giá mức độ sẵn sàng cho thuê
+          - "number_of_reviews_ltm"   # Loại phòng không có hoạt động gần đây
+      calendar:
+        columns:
+          - "listing_id"              # Khóa nối với listings
+          - "date"                    # Đếm số phòng có lịch theo từng ngày
+      reviews:
+        columns:
+          - "listing_id"              # Khóa nối với listings
+          - "date"                    # Lấy ngày review sớm nhất làm ngày bắt đầu hoạt động
+
+  kpi_2:
+    name: "Tổng nguồn thu thị trường theo ngày"
+    description: "Ước tính dòng tiền và doanh thu lưu trú toàn thị trường theo từng ngày"
+    tables:
+      listings:
+        columns:
+          - "id"                      # Khóa nối với calendar
+          - "price"                   # Giá mỗi đêm
+          - "estimated_revenue_l365d" # Đối chiếu doanh thu theo snapshot
+          - "estimated_occupancy_l365d" # Tỷ lệ lấp đầy ước tính
+      calendar:
+        columns:
+          - "listing_id"              # Khóa nối
+          - "date"                    # Trục thời gian theo ngày
+          - "available"               # Đêm đã đặt (f) hoặc chủ không cho thuê
+          - "minimum_nights"          # Kiểm tra tính hợp lý của booking
+
+  kpi_3:
+    name: "Chỉ số tập trung chủ nhà đa sở hữu"
+    description: "Phân biệt doanh nghiệp/công ty quản lý bất động sản và chủ nhà cá nhân kiếm thêm thu nhập"
+    tables:
+      listings:
+        columns:
+          - "host_id"                                       # Gom phòng theo chủ nhà
+          - "calculated_host_listings_count"                # Cột chính: số phòng của host trong thành phố
+          - "calculated_host_listings_count_entire_homes"   # Cơ cấu nhà nguyên căn của host
+          - "calculated_host_listings_count_private_rooms"  # Cơ cấu phòng riêng của host
+          - "calculated_host_listings_count_shared_rooms"   # Cơ cấu phòng chia sẻ của host
+          - "host_listings_count"                           # Số phòng trên toàn nền tảng
+          - "host_total_listings_count"                     # Tổng số phòng của host
+          - "room_type"                                     # Loại hình cho thuê
+          - "property_type"                                 # Loại hình bất động sản
+          - "estimated_revenue_l365d"                       # Tính thị phần doanh thu của top host
+          - "host_name"                                     # Nhận diện dấu hiệu công ty/tổ chức
+          - "host_about"                                    # Thông tin tự giới thiệu của host
+          - "host_is_superhost"                             # Danh hiệu Superhost
+          - "license"                                       # Giấy phép kinh doanh lưu trú
+
+  kpi_4:
+    name: "Tổng doanh thu ước tính theo khu vực"
+    description: "Phân bổ dòng tiền du lịch và doanh thu Airbnb theo địa bàn đô thị"
+    tables:
+      listings:
+        columns:
+          - "id"                            # Đếm listing và tách theo snapshot
+          - "last_scraped"                  # Mốc thời gian snapshot
+          - "estimated_revenue_l365d"       # Giá trị doanh thu cần cộng dồn
+          - "neighbourhood_cleansed"        # Khu vực địa bàn (cột chính)
+          - "neighbourhood_group_cleansed"  # Nhóm khu vực
+          - "latitude"                      # Tọa độ vẽ bản đồ không gian
+          - "longitude"                     # Tọa độ vẽ bản đồ không gian
+          - "analysis_area"                 # Phân vùng hình chữ nhật A01-A08
+      neighbourhoods:
+        columns:
+          - "neighbourhood"               # Tên khu vực hành chính
+          - "neighbourhood_group"         # Nhóm khu vực cấp trên
+
+  kpi_5:
+    name: "Tỷ lệ review tích cực theo khu vực"
+    description: "Đánh giá mức độ hài lòng của du khách theo điểm số và nội dung cảm xúc LLM"
+    tables:
+      reviews:
+        columns:
+          - "listing_id"                  # Khóa nối với listing
+          - "id"                          # Mã review duy nhất
+          - "date"                        # Ngày đánh giá
+          - "comments"                    # Nội dung review phục vụ phân loại cảm xúc (LLM)
+      listings:
+        columns:
+          - "id"                          # Khóa nối
+          - "neighbourhood_cleansed"      # Nối review với khu vực
+          - "review_scores_rating"        # Điểm đánh giá tổng thể
+          - "review_scores_accuracy"      # Điểm độ chính xác mô tả
+          - "review_scores_cleanliness"   # Điểm độ sạch sẽ
+          - "review_scores_checkin"       # Điểm thủ tục nhận phòng
+          - "review_scores_communication" # Điểm giao tiếp của host
+          - "review_scores_location"      # Điểm vị trí
+          - "review_scores_value"         # Điểm giá trị tương xứng
+          - "number_of_reviews"           # Số lượng review dùng làm trọng số
+          - "analysis_area"               # Phân vùng A01-A08
+
+  kpi_6:
+    name: "Rủi ro xung đột dân cư và mất an ninh trật tự"
+    description: "Phát hiện nguy cơ tiệc tùng, tiếng ồn, an ninh trật tự và căng thẳng với cộng đồng địa phương"
+    tables:
+      reviews:
+        columns:
+          - "comments"                    # Khai phá phàn nàn: ồn ào, tiệc tùng, trộm cắp, công an
+          - "listing_id"                  # Khóa nối
+          - "date"                        # Ngày review
+      listings:
+        columns:
+          # Quy mô nhóm khách & nguy cơ gây ồn
+          - "accommodates"
+          - "bedrooms"
+          - "beds"
+          - "room_type"
+          - "property_type"
+          # Tốc độ quay vòng khách & thuê ngắn ngày
+          - "minimum_nights"
+          - "maximum_nights"
+          - "minimum_nights_avg_ntm"
+          - "number_of_reviews_l30d"
+          - "estimated_occupancy_l365d"
+          # Chủ nhà vắng mặt & quy mô quản lý
+          - "host_location"
+          - "calculated_host_listings_count"
+          - "host_listings_count"
+          # Mức độ xác minh danh tính
+          - "host_identity_verified"
+          - "host_has_profile_pic"
+          - "host_verifications"
+          - "instant_bookable"
+          - "license"
+          # Chất lượng quản lý & giao tiếp
+          - "host_response_rate"
+          - "host_response_time"
+          - "review_scores_communication"
+          - "review_scores_checkin"
+          # Nội quy & mô tả an ninh
+          - "description"
+          - "neighborhood_overview"
+          - "amenities"
+          # Địa bàn phân tích
+          - "neighbourhood_cleansed"
+          - "neighbourhood_group_cleansed"
+          - "analysis_area"
+          - "latitude"
+          - "longitude"
+      calendar:
+        columns:
+          - "minimum_nights"
+          - "maximum_nights"
