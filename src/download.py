@@ -23,15 +23,19 @@ def download_file(url, file_path):
     except Exception as e:
         print(f"Lỗi: {e}")
 
+
+
+
 def main():
     #Load file config
-    config_path = "configs/cape-town.yaml"
+    print("==================================================")
+    config_path = "configs/city.yaml"
     with open(config_path, 'r', encoding = 'utf-8') as f:
         config = yaml.safe_load(f)
 
     base_url = config['base_url']
     snapshots = config['snapshots']
-    file_names = config['files']
+    file_names = config['download_files']
     data_root = config['data_root']
 
     for snapshot in snapshots:
@@ -49,8 +53,16 @@ def main():
                 sub_path = f"data/{name}"       
             file_url = f"{base_url}{snapshot}/{sub_path}"
             download_file(file_url, file_path)
+        
+    print("==================================================")
 
-    
+    # download guide file
+    print("Đang tải guide_file...")
+    guide_file_path = Path(config['guide_file_path'])
+    guide_file_url = config['guide_file_url']
+    download_file(guide_file_url, guide_file_path)
+    print("Đã tải guide_file thành công.")
+    print("==================================================")
 
 if __name__ == "__main__":
     main()

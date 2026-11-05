@@ -16,7 +16,7 @@ snapshots:
   - "2026-06-29"
 
 # Bốn file cần tải
-files:
+download_files:
   - "listings.csv.gz"
   - "visualisations/neighbourhoods.geojson"
   - "calendar.parquet.gz"
@@ -34,12 +34,13 @@ class: "UET.DSE2049 7"
 group: "2"
 dataset_code: "DSE2049-C07-G02-cape-town"
 
-filted_file:
+required_files:
   - "listing.parquet"
   - "review.parquet"
   - "calendar.parquet"
-  - "handle_label.parquet"
-  - "llm_label.parquet"
+  - "handle_label.csv"
+  - "llm_label.csv"
+  - 'neighbourhoods.parquet'
 
 required_columns:
   listings:
