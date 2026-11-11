@@ -116,7 +116,115 @@ required_columns:
     - "neighbourhood"
     - "neighbourhood_group"
 
-qa: {}
+qa:
+  rules:
+    R_DUP_01:
+      name: "Duplicate In-Snapshot"
+      group: "Trùng trong mốc"
+      flag: "DUP_IN_SNAPSHOT"
+      description: "Trùng lặp id trong listings hoặc (listing_id, date) trong calendar của cùng một snapshot"
+      impact_kpis: ["kpi_1", "kpi_2", "kpi_4"]
+      tables:
+        listings:
+          subset: ["id"]
+        calendar:
+          subset: ["listing_id", "date"]
+        reviews:
+          subset: ["id"]
+
+    R_DUP_02:
+      name: "Cross-Snapshot Overlap"
+      group: "Trùng giữa mốc"
+      flag: "DUP_CROSS_SNAPSHOT"
+      description: "Cặp (listing_id, date) lặp lại giữa các snapshot quý"
+      impact_kpis: ["kpi_1", "kpi_2"]
+      tables:
+        calendar:
+          subset: ["listing_id", "date"]
+
+    R_TYP_01:
+      name: "Price Currency String"
+      group: "Kiểu sai"
+      flag: "INVALID_PRICE_FORMAT"
+      description: "Cột price dính ký tự tiền tệ ($, R), khoảng trắng hoặc ở dạng object thay vì số"
+      impact_kpis: ["kpi_2", "kpi_4", "kpi_6"]
+      table: "listings"
+      column: "price"
+      currency_symbols_regex: "[$R,\\s]"
+
+    R_TYP_02:
+      name: "Date Schema Validation"
+      group: "Kiểu sai"
+      flag: "INVALID_DATE_FORMAT"
+      description: "Trường date không parse được theo datetime (NaT) hoặc sai chuẩn ISO"
+      impact_kpis: ["kpi_1", "kpi_2", "kpi_5"]
+      date_columns:
+        listings: ["last_scraped", "first_review"]
+        calendar: ["date"]
+        reviews: ["date"]
+
+    R_MIS_01:
+      name: "Missing Price / Revenue"
+      group: "Thiếu dữ liệu"
+      flag: "MISSING_PRICE"
+      description: "Bản ghi bị khuyết price hoặc estimated_revenue_l365d"
+      impact_kpis: ["kpi_2", "kpi_4"]
+      table: "listings"
+      columns: ["price", "estimated_revenue_l365d"]
+
+    R_MIS_02:
+      name: "Empty Review Comment"
+      group: "Thiếu dữ liệu"
+      flag: "EMPTY_REVIEW"
+      description: "Bình luận review rỗng (NaN/None) hoặc độ dài ký tự < 3"
+      impact_kpis: ["kpi_5", "kpi_6"]
+      table: "reviews"
+      column: "comments"
+      min_length: 3
+
+    R_OUT_01:
+      name: "Extreme Price Outlier"
+      group: "Ngoại lai"
+      flag: "PRICE_OUTLIER"
+      description: "Giá niêm yết vô lý (<= 0 ZAR hoặc > 100.000 ZAR)"
+      impact_kpis: ["kpi_2", "kpi_4"]
+      table: "listings"
+      column: "price"
+      min_price: 0
+      max_price: 100000
+
+    R_OUT_02:
+      name: "Unrealistic Minimum Nights"
+      group: "Ngoại lai"
+      flag: "BLOCKED_UNREALISTIC"
+      description: "Chủ nhà khóa lịch ảo với số đêm tối thiểu minimum_nights > 365 đêm"
+      impact_kpis: ["kpi_1", "kpi_2", "kpi_6"]
+      table: "calendar"
+      column: "minimum_nights"
+      max_nights: 365
+
+    R_CAT_01:
+      name: "Neighbourhood Mismatch"
+      group: "Danh mục lệch"
+      flag: "UNMATCHED_NEIGHBOURHOOD"
+      description: "Tên neighbourhood_cleansed không khớp với danh sách 116 phường trong file GeoJSON"
+      impact_kpis: ["kpi_4"]
+      table: "listings"
+      column: "neighbourhood_cleansed"
+      reference_table: "neighbourhoods"
+      reference_column: "neighbourhood"
+
+    R_CAT_02:
+      name: "Room Type Inconsistency"
+      group: "Danh mục lệch"
+      flag: "INVALID_ROOM_TYPE"
+      description: "Loại phòng room_type không thuộc Entire home/apt hoặc Private room"
+      impact_kpis: ["kpi_1", "kpi_3", "kpi_6"]
+      table: "listings"
+      column: "room_type"
+      valid_values:
+        - "Entire home/apt"
+        - "Private room"
 llm: {}
 
 kpi:
