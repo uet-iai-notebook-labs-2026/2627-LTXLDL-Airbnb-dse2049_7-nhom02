@@ -19,7 +19,7 @@ snapshots:
 download_files:
   - "listings.csv.gz"
   - "visualisations/neighbourhoods.geojson"
-  - "calendar.parquet.gz"
+  - "calendar.csv.gz"
   - "reviews.csv.gz"
 
 guide_file_url: "https://docs.google.com/spreadsheets/d/1xaMiF78Ta90IWm2oHESKD35IHCGEcOMbGiYfUbmiwxA/export?format=xlsx"
