@@ -4,6 +4,7 @@ import yaml
 import pandas as pd
 from pathlib import Path
 
+
 def download_file(url, file_path):
     # Check file nếu file đã tồn tại thì ngưng
     if os.path.exists(file_path):
@@ -21,17 +22,13 @@ def download_file(url, file_path):
         print(f"Tải thành công {file_path}")
 
     except Exception as e:
-        print(f"Lỗi: {e}")
+        print(f"Lỗi tải {file_path}: {e}")
+        raise
 
 
-
-
-def main():
+def main(config):
     #Load file config
     print("==================================================")
-    config_path = "configs/city.yaml"
-    with open(config_path, 'r', encoding = 'utf-8') as f:
-        config = yaml.safe_load(f)
 
     base_url = config['base_url']
     snapshots = config['snapshots']
@@ -61,11 +58,15 @@ def main():
     guide_file_path = Path(config['guide_file_path'])
     guide_file_url = config['guide_file_url']
     download_file(guide_file_url, guide_file_path)
-    print("Đã tải guide_file thành công.")
+    print("File hướng dẫn đã sẵn sàng.")
     print("==================================================")
 
 if __name__ == "__main__":
-    main()
+    config_path = "configs/city.yaml"
+    with open(config_path, "r", encoding="utf-8") as f:
+        config = yaml.safe_load(f)
+
+    main(config)
 
 
 

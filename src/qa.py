@@ -4,6 +4,7 @@ import json
 import yaml
 from pathlib import Path
 
+
 #Chỉ tải khi không có folder silver trong processed
 def load_silver_file(config : dict, force_reload = False) -> dict:
     """ Tải các file guide từ xlxs hướng dẫn, lọc các cột 
@@ -385,14 +386,18 @@ def clean_data(config, force_reload = True):
         df_handle_label = clean_reviews_df(handle_label, snapshot, 'handle_label')
         df_handle_label.to_csv(snapshot_gold_path / 'handle_label.csv', encoding = 'utf-8-sig', index = False)
 
+def main(config):
+    
+    print("Lọc dữ liệu theo Excel hướng dẫn...")
+    load_silver_file(config)
 
+    print("Làm sạch dữ liệu...")
+    clean_data(config)
+    
 if __name__ == '__main__':
 
     config_path = "configs/city.yaml"
     with open(config_path, 'r', encoding='utf-8') as file:
         config = yaml.safe_load(file)
-
-    load_silver_file(config)
-    # kiem_tra_guide(config)
-    clean_data(config)
+    main(config)
 
