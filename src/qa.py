@@ -5,11 +5,38 @@ import yaml
 from pathlib import Path
 
 
-#Chỉ tải khi không có folder silver trong processed
-def load_silver_file(config : dict, force_reload = False) -> dict:
-    """ Tải các file guide từ xlxs hướng dẫn, lọc các cột 
-    listing_id, analysis_area, review_id, listing_id, Mẫu LLM, Nhãn tay và lưu về folder process/silver"""
-    def extract_guide_file(guide_file_path : Path, dataset_code : str, cache_dir=None):
+def load_silver_file(config: dict, force_reload: bool = False) -> None:
+    """
+    Đọc file guide_file.xlsx để lấy danh sách ID phân công của nhóm, sau đó
+    lọc các file listings, calendar, reviews thành các file dữ liệu sạch
+    sơ bộ.
+
+    Tham số:
+        config (dict): Từ điển chứa toàn bộ cấu hình từ file YAML.
+        force_reload (bool, optional): Nếu True, bắt buộc lọc lại dù file đã tồn tại. Mặc định là False.
+
+    Kết quả được lưu trực tiếp thành các file .parquet và .csv trong thư mục Silver.
+    """
+
+    def extract_guide_file(guide_file_path: Path, dataset_code: str, cache_dir: Path = None) -> dict:
+        """
+        Lọc sheet 'Listing' và 'Review' theo dataset_code để lấy:
+        listing_id, analysis_area, review_id, nhãn tay và mẫu LLM.
+        Hỗ trợ lưu và đọc từ cache CSV để tăng tốc độ xử lý khi chạy lại.
+
+        Tham số:
+            guide_file_path (Path): Đường dẫn tới file guide_file.xlsx.
+            dataset_code (str): Mã phân công của nhóm (ví dụ: 'DSE2049-C07-G02-cape-town').
+            cache_dir (Path, optional): Thư mục lưu cache trung gian. Mặc định là None.
+
+        Trả về:
+            dict: Từ điển chứa các tập ID và thông tin phân vùng:
+                - 'listing_df' (pd.DataFrame): Bảng chứa listing_id và analysis_area.
+                - 'listing' (set): Tập hợp 1.000 listing_id hợp lệ.
+                - 'review' (set): Tập hợp 5.000 review_id hợp lệ.
+                - 'label' (set): Tập hợp 100 review_id mẫu gán nhãn tay.
+                - 'llm' (set): Tập hợp 1.000 review_id mẫu LLM.
+        """
         if cache_dir:
             cache_path = Path(cache_dir)
             cache_path.mkdir(parents=True, exist_ok=True)
@@ -61,10 +88,24 @@ def load_silver_file(config : dict, force_reload = False) -> dict:
             'review':  set(target_review_df['review_id']),
             'label':   set(golden_label_df['review_id']),
             'llm':     set(llm_label_df['review_id'])
-            }
+        }
     
-    def filter_snapshot_data(raw_data_dir : Path, valid_ids : dict) -> dict:
-        """ Tải dữ liệu snapshot từ golden, sau đó lọc theo yêu cầu guide file """
+    def filter_snapshot_data(raw_data_dir: Path, valid_ids: dict) -> dict:
+        """
+        Đọc các file dữ liệu thô (.csv.gz) của 1 snapshot và lọc theo tập ID hợp lệ:
+            - Lọc listings.csv.gz theo listing_id và merge cột analysis_area.
+            - Lọc calendar.csv.gz theo listing_id.
+            - Lọc reviews.csv.gz theo review_id.
+            - Tách riêng mẫu gán nhãn tay và mẫu LLM.
+
+        Tham số:
+            raw_data_dir (Path): Thư mục chứa dữ liệu thô của snapshot.
+            valid_ids (dict): Từ điển chứa các tập ID hợp lệ từ hàm extract_guide_file.
+
+        Trả về:
+            dict[str, pd.DataFrame]:
+                {'listing', 'calendar', 'review', 'handle_label', 'llm_label'}.
+        """
         valid_listing_id = valid_ids['listing']
         valid_review_id  = valid_ids['review']
         valid_label_id   = valid_ids['label']
@@ -95,7 +136,7 @@ def load_silver_file(config : dict, force_reload = False) -> dict:
         if review_path.exists():
             df_review = pd.read_csv(review_path)
             df_review = df_review.loc[df_review['id'].isin(valid_review_id)]
-            # Lọc mẫu nhãn tay (100 dòng) và mẫu LLM (1.000 dòng) trực tiếp từ df_review để tránh đọc lại file gz nặng
+            # Lọc mẫu nhãn tay và mẫu LLM trực tiếp từ df_review
             df_handle_label = df_review.loc[df_review['id'].isin(valid_label_id)].copy()
             df_llm = df_review.loc[df_review['id'].isin(valid_llm_id)].copy()
         else:
@@ -111,7 +152,7 @@ def load_silver_file(config : dict, force_reload = False) -> dict:
                 'llm_label': df_llm
             } 
 
-    #Lấy dữ liệu từ config
+    # Lấy dữ liệu từ config
     data_processed_path = config['data_processed']
     snapshots = config['snapshots']
     required_files = [f for f in config['required_files'] if f != 'neighbourhoods.parquet']
@@ -137,7 +178,7 @@ def load_silver_file(config : dict, force_reload = False) -> dict:
         print(f"Xử lý snapshot (lọc dữ liệu theo mẫu): {snapshot}")
         snapshot_file_path = Path(output_path) / snapshot
 
-        #Skip nếu file đã tồn tại
+        # Skip nếu file đã tồn tại
         if all((snapshot_file_path / file).exists() for file in required_files) and not force_reload:
             print(f"Skip {snapshot_file_path} (đã tồn tại).")
             continue
@@ -165,40 +206,17 @@ def load_silver_file(config : dict, force_reload = False) -> dict:
             print(f"Đã lưu {file_name} ({len(df)} dòng) vào {snapshot_file_path / file_name}")
 
 
+def clean_listing_df(df: pd.DataFrame, snapshot_date: str, name : str) -> pd.DataFrame:
+    """
+    Chuẩn hóa kiểu dữ liệu, làm sạch văn bản và khởi tạo cờ QA cho bảng Listings.
 
-# Kiểm tra dữ liệu theo yêu cầu đề bài
-def kiem_tra_guide(config):
-    data_processed_path = config['data_processed']
-    snapshots = config['snapshots']
-    filted_files = config['required_files']
-    dataset_code = config['dataset_code']
-    guide_file_path = config['guide_file_path']
-    data_root = config['data_root']
-    for i in range(len(snapshots)):
-        for file in filted_files:
-            file_path = Path(data_processed_path) / "silver" / snapshots[i] / file
-            if file_path.exists():
-                print(f"Đang xử lý file: {file_path}")
-                df = pd.read_parquet(file_path) if str(file).endswith('.parquet') else pd.read_csv(file_path)
-                print(f"Số dòng: {len(df)}")
-                if file in ['listing.parquet', 'listing.csv']:
+    Tham số:
+        df (pd.DataFrame): Dữ liệu bảng listings thô từ tầng Silver.
+        snapshot_date (str): Mốc ngày snapshot đang xử lý (định dạng YYYY-MM-DD).
 
-                    print(f"Số Entire home/apt: {len(df.loc[df['room_type'] == 'Entire home/apt'])} \n")
-                    print(f"Số Private room: {len(df.loc[df['room_type'] == 'Private room'])} \n")
-                    print(f"Số listing có number_of_reviews = 0: {len(df.loc[df['number_of_reviews'] == 0])} \n")
-                    listing_group_area = df.groupby('analysis_area')['id'].count()
-                    print(f"Số listing theo vùng: {listing_group_area}")
-                    print(f"Số listing thiếu price: {len(df.loc[df['price'].isna()])}")
-                    print("==================================================")
-            else:
-                print(f"File {file_path} không tồn tại")
-
-
-
-
-
-#xử lý quanlity data
-def clean_listing_df(df: pd.DataFrame, snapshot_date: str) -> pd.DataFrame:
+    Trả về:
+        pd.DataFrame: Bảng listings đã làm sạch hoàn chỉnh, sẵn sàng cho tầng Gold.
+    """
     print("Đang xử lý bảng listing...")
     df = df.copy()
 
@@ -206,9 +224,8 @@ def clean_listing_df(df: pd.DataFrame, snapshot_date: str) -> pd.DataFrame:
     df['id'] = df['listing_id']
     df['snapshot_date'] = snapshot_date
 
-
     df['price'] = pd.to_numeric(
-        df['price'].astype(str).str.replace(r'[$,R\s]+', '', regex=True).str.strip(),
+        df['price'].astype(str).str.replace(r'[^0-9.]', '', regex=True).str.strip(),
         errors='coerce'
     )
 
@@ -223,11 +240,11 @@ def clean_listing_df(df: pd.DataFrame, snapshot_date: str) -> pd.DataFrame:
         'description', 'neighborhood_overview', 'host_about'
         ]
     for col in html_cols:
-        df[col] = df[col].astype(str).str.replace(r'<[^>]+>', ' ', regex = True) \
-                        .str.replace(r'&amp;', '&', regex = True) \
-                        .str.replace(r'\s+', ' ', regex = True) \
+        df[col] = df[col].astype(str).str.replace(r'<[^>]+>', ' ', regex=True) \
+                        .str.replace(r'&amp;', '&', regex=True) \
+                        .str.replace(r'\s+', ' ', regex=True) \
                         .str.strip() \
-                        .replace('', None, regex = False)
+                        .replace('', None, regex=False)
 
     int_cols = [
         'estimated_occupancy_l365d', 'number_of_reviews', 'number_of_reviews_ltm', 
@@ -247,7 +264,7 @@ def clean_listing_df(df: pd.DataFrame, snapshot_date: str) -> pd.DataFrame:
 
     bool_cols = [
         'has_availability', 'instant_bookable', 'host_is_superhost', 'host_identity_verified'
-        ]
+    ]
     bool_map = {
         't': True, 'true': True, 'True': True, 1: True,
         'f': False, 'false': False, 'False': False, 0: False
@@ -257,8 +274,10 @@ def clean_listing_df(df: pd.DataFrame, snapshot_date: str) -> pd.DataFrame:
             df[col] = (df[col].map(bool_map) == True)
 
     str_cols = [
-        'room_type', 'analysis_area', 'property_type', 'neighbourhood_cleansed', 'neighbourhood_group_cleansed', 'host_name', 'host_response_time'
-        ]
+        'room_type', 'analysis_area', 'property_type', 
+        'neighbourhood_cleansed', 'neighbourhood_group_cleansed', 
+        'host_name', 'host_response_time'
+    ]
     for col in str_cols:
         df[col] = df[col].astype(str).str.strip()
         df[col] = df[col].replace(['nan', 'None', ''], None)
@@ -271,41 +290,64 @@ def clean_listing_df(df: pd.DataFrame, snapshot_date: str) -> pd.DataFrame:
     df['qa_valid'] = True
     df['qa_flags'] = ""
 
-    print(f"Bảng listing {snapshot_date} đã sẵn sàng cho phân tích")
+    print(f"Bảng {name} {snapshot_date} đã sẵn sàng cho phân tích")
     return df
 
-def clean_calendar_df(df : pd.DataFrame, snapshot_date : str) -> pd.DataFrame:
+
+def clean_calendar_df(df: pd.DataFrame, snapshot_date: str, name : str) -> pd.DataFrame:
+    """
+    Chuẩn hóa kiểu dữ liệu, khử trùng lặp và khởi tạo cờ QA cho bảng Calendar.
+
+    Tham số:
+        df (pd.DataFrame): Dữ liệu calendar thô từ tầng Silver.
+        snapshot_date (str): Mốc ngày snapshot đang xử lý (định dạng YYYY-MM-DD).
+
+    Trả về:
+        pd.DataFrame: Bảng calendar đã làm sạch và khử trùng, sẵn sàng cho tầng Gold.
+    """
     print('Đang xử lý bảng calendar...')
 
     df = df.copy()
-    df['listing_id'] = pd.to_numeric(df['listing_id'], errors = 'coerce').astype('Int64')
-    df['date'] = pd.to_datetime(df['date'], errors = 'coerce')
-    df = df.drop_duplicates(subset=['listing_id', 'date'], keep = 'first')
+    df['listing_id'] = pd.to_numeric(df['listing_id'], errors='coerce').astype('Int64')
+    df['date'] = pd.to_datetime(df['date'], errors='coerce')
+    df = df.drop_duplicates(subset=['listing_id', 'date'], keep='first')
     df['snapshot_date'] = snapshot_date
 
     df['available'] = (df['available'] == 't')
 
-    df['minimum_nights'] = pd.to_numeric(df['minimum_nights'], errors = 'coerce').astype('Int64')
-    df['maximum_nights'] = pd.to_numeric(df['maximum_nights'], errors = 'coerce').astype('Int64')
+    df['minimum_nights'] = pd.to_numeric(df['minimum_nights'], errors='coerce').astype('Int64')
+    df['maximum_nights'] = pd.to_numeric(df['maximum_nights'], errors='coerce').astype('Int64')
 
     df['qa_valid'] = True
     df['qa_flags'] = ""
 
-    print(f"Bảng calendar {snapshot_date} đã sẵn sàng cho phân tích")
+    print(f"Bảng {name} {snapshot_date} đã sẵn sàng cho phân tích")
     return df
 
-def clean_reviews_df(df : pd.DataFrame, snapshot_date : str, name : str) -> pd.DataFrame:
+
+def clean_reviews_df(df: pd.DataFrame, snapshot_date: str, name: str) -> pd.DataFrame:
+    """
+    Làm sạch văn bản nhận xét và chuẩn hóa kiểu dữ liệu cho các bảng Reviews.
+
+    Tham số:
+        df (pd.DataFrame): Bảng review thô từ tầng Silver.
+        snapshot_date (str): Mốc ngày snapshot đang xử lý (định dạng YYYY-MM-DD).
+        name (str): Tên bảng để hiển thị log.
+
+    Trả về:
+        pd.DataFrame: Bảng review đã làm sạch văn bản, sẵn sàng cho phân loại và tầng Gold.
+    """
     print(f"Đang xử lý bảng {name}")
 
     df = df.copy()
-    df['id'] = pd.to_numeric(df['id'], errors = 'coerce').astype('Int64')
-    df['listing_id'] = pd.to_numeric(df['listing_id'], errors = 'coerce').astype('Int64')
+    df['id'] = pd.to_numeric(df['id'], errors='coerce').astype('Int64')
+    df['listing_id'] = pd.to_numeric(df['listing_id'], errors='coerce').astype('Int64')
     df['review_id'] = df['id']
     df['snapshot_date'] = snapshot_date
-    df['date'] = pd.to_datetime(df['date'], errors = 'coerce')
-    df['comments'] = df['comments'].astype(str).str.replace(r'<[^>]+>', ' ', regex = True) \
-                                                .str.replace('&amp;', '&', regex = False) \
-                                                .str.replace(r'\s+', ' ', regex = True) \
+    df['date'] = pd.to_datetime(df['date'], errors='coerce')
+    df['comments'] = df['comments'].astype(str).str.replace(r'<[^>]+>', ' ', regex=True) \
+                                                .str.replace('&amp;', '&', regex=False) \
+                                                .str.replace(r'\s+', ' ', regex=True) \
                                                 .str.strip() \
                                                 .replace(['nan', 'None', ''], None)
 
@@ -316,11 +358,22 @@ def clean_reviews_df(df : pd.DataFrame, snapshot_date : str, name : str) -> pd.D
     return df
 
 
-def clean_data(config, force_reload = True):
+def cleaning_data(config: dict, force_reload: bool = True) -> None:
+    """
+    Hàm điều phối toàn bộ quy trình làm sạch từ tầng Silver sang Gold cho tất cả snapshot.
+
+    Tham số:
+        config (dict): Từ điển cấu hình dự án đọc từ file YAML.
+        force_reload (bool, optional): Nếu True, bắt buộc làm sạch lại dù file đã tồn tại. Mặc định là True.
+
+    Trả về:
+        None (Toàn bộ dữ liệu Gold được ghi trực tiếp xuống đĩa).
+    """
     snapshots = config['snapshots']
     required_files = config['required_files']
     data_root = config['data_root']
     data_processed_path = config['data_processed']
+    city_name = config.get('city', 'Unknown')
 
     for snapshot in snapshots:
         print('='*50)
@@ -328,15 +381,15 @@ def clean_data(config, force_reload = True):
 
         raw_data_dir = Path(data_root) / snapshot
         snapshot_silver_path = Path(data_processed_path) / 'silver' / snapshot
-        snapshot_gold_path = Path(data_processed_path) /'gold' / snapshot
-        snapshot_gold_path.mkdir(parents = True, exist_ok = True)
+        snapshot_gold_path = Path(data_processed_path) / 'gold' / snapshot
+        snapshot_gold_path.mkdir(parents=True, exist_ok=True)
 
-        #Kiểm tra file đã tồn tại chưa
+        # Kiểm tra file đã tồn tại chưa
         if all((snapshot_gold_path / file).exists() for file in required_files) and not force_reload:
             print(f"Skip {snapshot} (đã tồn tại)")
             continue
 
-        #Tải file neighbourhoods.geojson
+        # Tải file neighbourhoods.geojson
         geojson_path = raw_data_dir / 'visualisations' / 'neighbourhoods.geojson'
         out_path_geojson = snapshot_gold_path / 'neighbourhoods.parquet'
 
@@ -344,47 +397,47 @@ def clean_data(config, force_reload = True):
             print(f"Không tìm thấy file geojson: {geojson_path}")
             continue
 
-        with open(geojson_path, 'r', encoding = 'utf-8') as f:
+        with open(geojson_path, 'r', encoding='utf-8') as f:
             geo_data = json.load(f)
 
-        #Lọc theo khu vực, lấy tên phường
+        # Lọc theo khu vực, lấy tên phường
         wards = [feat['properties']['neighbourhood'].strip() for feat in geo_data['features']]
-        #Lọc khu vực, nếu None thì đặt 'Cape Town Metro'
-        groups = [feat['properties'].get('neighbourhood_group') or 'Cape Town Metro' for feat in geo_data['features']]
+        # Lọc khu vực, nếu None thì đặt theo tên thành phố Metro
+        groups = [feat['properties'].get('neighbourhood_group') or f"{city_name} Metro" for feat in geo_data['features']]
         df_nh = pd.DataFrame({
             'neighbourhood': wards,
             'neighbourhood_group': groups
         }).drop_duplicates()
 
-        df_nh.to_parquet(out_path_geojson, index = False)
+        df_nh.to_parquet(out_path_geojson, index=False)
 
         print(f"-> Đã trích xuất {len(df_nh)} phường vào: {out_path_geojson}")
 
-        #Lọc các bảng listing, review, calendar, handle_label, llm_label
+        # Lọc các bảng listing, review, calendar, handle_label, llm_label
         listing_path = snapshot_silver_path / 'listing.parquet'
         listing = pd.read_parquet(listing_path)
-        df_listing = clean_listing_df(listing,snapshot)
+        df_listing = clean_listing_df(listing,snapshot, 'listing')
         df_listing.to_parquet(snapshot_gold_path / 'listing.parquet', index = False)
 
         review_path = snapshot_silver_path / 'review.parquet'
         review = pd.read_parquet(review_path)
-        df_review = clean_reviews_df(review,snapshot, 'reviews')
-        df_review.to_parquet(snapshot_gold_path / 'review.parquet', index = False)
+        df_review = clean_reviews_df(review, snapshot, 'reviews')
+        df_review.to_parquet(snapshot_gold_path / 'review.parquet', index=False)
 
         calendar_path = snapshot_silver_path / 'calendar.parquet'
         calendar = pd.read_parquet(calendar_path)
-        df_calendar = clean_calendar_df(calendar, snapshot)
-        df_calendar.to_parquet(snapshot_gold_path / 'calendar.parquet', index = False)
+        df_calendar = clean_calendar_df(calendar, snapshot, "carlendar")
+        df_calendar.to_parquet(snapshot_gold_path / 'calendar.parquet', index=False)
 
         llm_label_path = snapshot_silver_path / 'llm_label.csv'
         llm_label = pd.read_csv(llm_label_path)
         df_llm_label = clean_reviews_df(llm_label, snapshot, 'llm_label')
-        df_llm_label.to_csv(snapshot_gold_path / 'llm_label.csv', encoding = 'utf-8-sig', index = False)
+        df_llm_label.to_csv(snapshot_gold_path / 'llm_label.csv', encoding='utf-8-sig', index=False)
 
         handle_label_path = snapshot_silver_path / 'handle_label.csv'
         handle_label = pd.read_csv(handle_label_path)
         df_handle_label = clean_reviews_df(handle_label, snapshot, 'handle_label')
-        df_handle_label.to_csv(snapshot_gold_path / 'handle_label.csv', encoding = 'utf-8-sig', index = False)
+        df_handle_label.to_csv(snapshot_gold_path / 'handle_label.csv', encoding='utf-8-sig', index=False)
 
 def main(config):
     
@@ -392,10 +445,9 @@ def main(config):
     load_silver_file(config)
 
     print("Làm sạch dữ liệu...")
-    clean_data(config)
+    cleaning_data(config)
     
 if __name__ == '__main__':
-
     config_path = "configs/city.yaml"
     with open(config_path, 'r', encoding='utf-8') as file:
         config = yaml.safe_load(file)
