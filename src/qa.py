@@ -279,7 +279,7 @@ def clean_calendar_df(df : pd.DataFrame, snapshot_date : str) -> pd.DataFrame:
     df = df.copy()
     df['listing_id'] = pd.to_numeric(df['listing_id'], errors = 'coerce').astype('Int64')
     df['date'] = pd.to_datetime(df['date'], errors = 'coerce')
-    df = df.drop_duplicates(subset=['listing_id', 'date'], keep = 'first')
+    df['duplicated']  = df.duplicated(subset=['listing_id', 'date'], keep = 'first')
     df['snapshot_date'] = snapshot_date
 
     df['available'] = (df['available'] == 't')
