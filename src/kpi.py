@@ -1,35 +1,89 @@
+from pathlib import Path
 from typing import Optional
 import numpy as np
 import pandas as pd
 
+CALENDAR_COLS = [
+    "listing_id", "date", "available", "minimum_nights",
+    "snapshot_date", "qa_valid",
+]
 
-def impute_missing_prices(df_listings: pd.DataFrame, df_reviews: Optional[pd.DataFrame] = None) -> pd.DataFrame:
+
+def load_table(config: dict, snapshot: str, name: str, columns=None, keep_missing_price: bool = False,
+) -> pd.DataFrame:
+    """Đọc gold/<snapshot>/<name>.parquet và lọc QA."""
+    path = Path(config["data_processed"]) / "gold" / snapshot / f"{name}.parquet"
+    if not path.exists():
+        raise FileNotFoundError(f"Thiếu {path}. Hãy chạy bước QA  trước.")
+    df = pd.read_parquet(path, columns=columns)
+    if "qa_valid" in df.columns:
+        valid = df["qa_valid"].fillna(False).astype(bool)
+        if keep_missing_price and "qa_flags" in df.columns:
+            only_missing_price = df["qa_flags"].fillna("").astype(str).str.strip().eq("MISSING_PRICE")
+            df = df[valid | only_missing_price]
+        else:
+            df = df[valid]
+    return df
+
+
+def load_all(
+    config: dict, table: str, columns=None, keep_missing_price: bool = False
+) -> dict:
+    """Trả về {snapshot: DataFrame} cho tất cả snapshot trong config."""
+    return {
+        s: load_table(config, s, table, columns, keep_missing_price=keep_missing_price)
+        for s in config["snapshots"]
+    }
+
+
+def _need(df: pd.DataFrame, cols: list, kpi: str) -> None:
+    """Báo lỗi rõ ràng nếu thiếu cột (thay vì KeyError)."""
+    missing = [c for c in cols if c not in df.columns]
+    if missing:
+        raise KeyError(f"{kpi}: thiếu cột {missing}")
+
+
+def _as_bool(s: pd.Series) -> pd.Series:
+    """Chuẩn hoá cột t/f hoặc True/False về bool (NaN -> False)."""
+    if s.dtype == bool:
+        return s
+    return s.astype(str).str.lower().isin(["t", "true", "1"])
+
+
+def _safe_pct(new, old):
+    return np.nan if (old is None or pd.isna(old) or old == 0) else (new - old) / old * 100
+
+
+def impute_missing_prices(
+    df_listings: pd.DataFrame, df_reviews: Optional[pd.DataFrame] = None
+) -> pd.DataFrame:
     """
     Fill giá thiếu qua chuỗi snapshot thời gian.
-    
     Quy tắc:
     1. Không xóa listing mới gia nhập (chỉ xuất hiện ở 1 snapshot).
-    2. Nội suy tuyến tính (Linear Interpolation) cho các mốc nằm giữa 2 snapshot có giá.
+    2. Nội suy tuyến tính các mốc nằm giữa 2 snapshot có giá.
     3. Lấp rìa khi có bằng chứng căn nhà thực tế đang mở cửa:
        - snapshot_date nằm trong khoảng [first_review, last_review]
        - has_availability is True
        - number_of_reviews_l30d > 0 hoặc number_of_reviews_ltm > 0
     
-    Parameters:
-    ----------
+    tham số:
     df_listings : pd.DataFrame
         Bảng listings chứa dữ liệu nhiều snapshot (chứa 'id', 'snapshot_date', 'price',...).
     df_reviews : Optional[pd.DataFrame], optional
         Bảng reviews để đối soát first/last review nếu listings bị thiếu, mặc định None.
         
-    Returns:
-    -------
-    pd.DataFrame
+    return: pd.DataFrame
         DataFrame với cột 'price' đã được nội suy hợp lý.
     """
     df = df_listings.copy()
 
-    # 1. chuyển kiểu dữ liệu thời gian
+    # 1. Đảm bảo cột tồn tại và chuyển kiểu dữ liệu thời gian
+    if "snapshot_date" not in df.columns and "last_scraped" in df.columns:
+        df["snapshot_date"] = df["last_scraped"]
+    if "last_review" not in df.columns:
+        df["last_review"] = pd.NaT
+
     df["snapshot_date"] = pd.to_datetime(df["snapshot_date"], errors="coerce")
     df["first_review"] = pd.to_datetime(df["first_review"], errors="coerce")
     df["last_review"] = pd.to_datetime(df["last_review"], errors="coerce")
@@ -39,7 +93,8 @@ def impute_missing_prices(df_listings: pd.DataFrame, df_reviews: Optional[pd.Dat
     if df_reviews is not None and not df_reviews.empty:
         df_rev = df_reviews.copy()
         df_rev["date"] = pd.to_datetime(df_rev["date"], errors="coerce")
-        rev_bounds = (df_rev.groupby("listing_id")["date"]
+        rev_bounds = (
+            df_rev.groupby("listing_id")["date"]
             .agg(rev_min="min", rev_max="max")
             .reset_index()
         )
@@ -51,52 +106,63 @@ def impute_missing_prices(df_listings: pd.DataFrame, df_reviews: Optional[pd.Dat
     # 2. Sắp xếp chuỗi thời gian tăng dần
     df = df.sort_values(by=["id", "snapshot_date"]).reset_index(drop=True)
 
-    # 3. kiểm tra is_active
-    # đkien 1: nằm trong khoảng [first_review, last_review]
+    # 3. Kiểm tra is_active
     cond_in_review_range = (
-        df["first_review"].notna() 
-        & df["last_review"].notna() 
-        & (df["snapshot_date"] >= df["first_review"]) 
+        df["first_review"].notna()
+        & df["last_review"].notna()
+        & (df["snapshot_date"] >= df["first_review"])
         & (df["snapshot_date"] <= df["last_review"])
     )
-
-    # đkien 2: has_availability == True
-    has_avail_str = df["has_availability"].astype(str).str.lower().str.strip()
-    cond_available = has_avail_str.isin(["true", "t", "1"])
-
-    # đkien 3: number_of_reviews_l30d > 0 hoặc number_of_reviews_ltm > 0 
+    cond_available = _as_bool(df["has_availability"])
     n_l30d = pd.to_numeric(df["number_of_reviews_l30d"], errors="coerce").fillna(0)
     n_ltm = pd.to_numeric(df["number_of_reviews_ltm"], errors="coerce").fillna(0)
     cond_recent_traffic = (n_l30d > 0) | (n_ltm > 0)
-
-    # Căn nhà đang hoạt động nếu tm ít nhất 1 bằng chứng
     is_active = cond_in_review_range | cond_available | cond_recent_traffic
 
-    # 4. Nội suy tuyến tính chỉ mốc ở giữa(limit_area='inside')
-    # limit_area='inside' giữ nguyên NaN ở rìa ngoài cùng
-    price_inside_interp = (df.groupby("id")["price"]
-        .transform(lambda s: s.interpolate(method="linear", limit_area="inside"))
+    # 4. Nội suy tuyến tính mốc ở giữa
+    price_inside_interp = df.groupby("id")["price"].transform(
+        lambda s: s.interpolate(method="linear", limit_area="inside")
     )
 
     # 5. ffill, bfill nếu đủ đk
     price_ffill = df.groupby("id")["price"].transform(lambda s: s.ffill())
     price_bfill = df.groupby("id")["price"].transform(lambda s: s.bfill())
 
-    # Xác định vị trí rìa:
-    # Rìa sau (trailing edge): Đã từng có giá trong quá khứ nhưng hiện tại và tương lai không còn
     is_trailing_edge = price_inside_interp.isna() & price_ffill.notna()
-    # Rìa trước (leading edge): Chưa từng có giá trong quá khứ nhưng tương lai có
     is_leading_edge = price_inside_interp.isna() & price_ffill.isna() & price_bfill.notna()
 
-    # 6. Hợp nhất giá trị hoàn chỉnh bằng np.select
+    # 6. Hợp nhất giá trị hoàn chỉnh
     conditions = [
-        price_inside_interp.notna(),  # Có giá gốc hoặc nội suy bên trong hợp lệ
-        is_trailing_edge & is_active, # Rìa sau + hoạt động -> Ffill
-        is_leading_edge & is_active   # Rìa trước + hoạt động -> Bfill
+        price_inside_interp.notna(),
+        is_trailing_edge & is_active,
+        is_leading_edge & is_active,
     ]
     choices = [price_inside_interp, price_ffill, price_bfill]
-
-    # Các trường hợp không thỏa mãn (ví dụ căn nhà chưa mở cửa hoặc đã đóng cửa) sẽ giữ nguyên NaN
     df["price"] = np.select(conditions, choices, default=np.nan)
 
     return df
+
+
+def load_listings_imputed(
+    config: dict, reviews_by_snap: Optional[dict] = None
+) -> dict:
+    """Đọc toàn bộ snapshot listing, nội suy giá thiếu rồi tách lại thành {snapshot: df}."""
+    raw_listings = load_all(config, "listing", keep_missing_price=True)
+    frames = []
+    for snap, df in raw_listings.items():
+        tmp = df.copy()
+        tmp["_snap_key"] = snap
+        frames.append(tmp)
+
+    all_listings = pd.concat(frames, ignore_index=True)
+    all_reviews = (
+        pd.concat(reviews_by_snap.values(), ignore_index=True)
+        if reviews_by_snap
+        else None
+    )
+    imputed = impute_missing_prices(all_listings, all_reviews)
+
+    return {
+        snap: grp.drop(columns=["_snap_key"]).reset_index(drop=True)
+        for snap, grp in imputed.groupby("_snap_key")
+    }
