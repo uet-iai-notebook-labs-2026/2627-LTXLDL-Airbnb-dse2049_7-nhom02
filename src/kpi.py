@@ -222,16 +222,67 @@ def compute_kpi_1(listings: dict, params: Optional[dict] = None) -> pd.DataFrame
         prev = {"ids": ids, "scraped": scraped, "n_active": n_active}
     return pd.DataFrame(rows)
 
+### KPI 2 - Tổng nguồn thu thị trường theo ngày
+def compute_kpi_2(calendars: dict, listings: dict, params: Optional[dict] = None) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Trả về (daily, monthly).
+    Quy ước: 
+    1. đêm đã đặt => available == False (calendar không phân biệt đã đặt và chủ chặn
+    lịch => đây là CẬN TRÊN của doanh thu thật). 
+    2. Loại dòng minimum_nights > max_minimum_nights (lịch chặn ảo, rule R_OUT_02)
+    3. Các snapshot chồng lấn ngày (R_DUP_02): với mỗi (listing_id, date) giữ dòng của
+    snapshot mới nhất.
+    """
+    params = params or {}
+    max_min_nights = params.get("max_minimum_nights", 365)
+
+    cal = pd.concat(calendars.values(), ignore_index=True)
+    _need(cal, ["listing_id", "date", "available", "minimum_nights", "snapshot_date"], "kpi_2")
+    cal = (cal.sort_values("snapshot_date").drop_duplicates(["listing_id", "date"], keep="last"))
+
+    price = pd.concat(
+        [df[["id", "snapshot_date", "price"]].rename(columns={"id": "listing_id"})
+         for df in listings.values()], ignore_index=True)
+    # qua impute_missing_prices, cột snapshot_date bị ép sang kiểu datetime64[ns]
+    # -> ép cal["snapshot_date"] sang datetime trước khi sort và merge
+    cal["snapshot_date"] = pd.to_datetime(cal["snapshot_date"], errors="coerce")
+    cal["date"] = pd.to_datetime(cal["date"], errors="coerce")
+    cal = cal.merge(price, on=["listing_id", "snapshot_date"], how="left")
+
+    cal["is_unrealistic"] = cal["minimum_nights"].fillna(0) > max_min_nights
+    cal["is_booked"] = ~_as_bool(cal["available"]) & ~cal["is_unrealistic"]
+    cal["revenue"] = np.where(cal["is_booked"], cal["price"], 0.0)
+    cal["booked_no_price"] = cal["is_booked"] & cal["price"].isna()
+
+    valid = cal[~cal["is_unrealistic"]]
+    daily = (valid.groupby("date")
+             .agg(n_listings=("listing_id", "size"),
+                  n_booked=("is_booked", "sum"),
+                  est_revenue=("revenue", "sum"),
+                  n_booked_no_price=("booked_no_price", "sum"))
+             .reset_index())
+    daily["occupancy_rate"] = daily["n_booked"] / daily["n_listings"]
+    # đêm đã đặt nhưng thiếu giá (n_booked_no_price > 0) -> giá trung bình sẽ bị kéo tụt xuống thấp hơn thực tế
+    # -> trừ phần thiếu giá ra ở mẫu số
+    booked_with_price = (daily["n_booked"] - daily["n_booked_no_price"]).replace(0, np.nan)
+    daily["avg_price_booked"] = daily["est_revenue"] / booked_with_price
+
+    monthly = (daily.assign(month=daily["date"].dt.to_period("M").astype(str))
+               .groupby("month")
+               .agg(n_days=("date", "nunique"),
+                    est_revenue=("est_revenue", "sum"),
+                    avg_occupancy=("occupancy_rate", "mean"))
+               .reset_index())
+    return daily, monthly
+
 
 if __name__ == "__main__":
     import yaml
 
-    # Đổi lại đúng tên file yaml trong thư mục configs/ của nhóm bạn
     config_path = Path("configs/city.yaml")  
     with open(config_path, "r", encoding="utf-8") as f:
         config = yaml.safe_load(f)
 
-    print("1. Đang đọc dữ liệu reviews và listings (có nội suy giá)...")
+    print("1. Đọc dữ liệu reviews và listings (có nội suy giá)")
     reviews = load_all(config, "review")
     listings = load_listings_imputed(config, reviews)
 
@@ -239,6 +290,15 @@ if __name__ == "__main__":
         n_na = df["price"].isna().sum()
         print(f"   - Snapshot {snap}: {len(df)} dòng | còn thiếu giá: {n_na}")
 
-    print("\n2. Đang tính KPI 1...")
+    print("\n2. KPI 1")
     kpi1 = compute_kpi_1(listings)
     print(kpi1.to_string(index=False))
+
+    print("\n3. KPI 2")
+    calendars = load_all(config, "calendar", columns=CALENDAR_COLS)
+    kpi2_daily, kpi2_monthly = compute_kpi_2(calendars, listings)
+
+    print("--- Daily (5 dòng đầu) ---")
+    print(kpi2_daily.head().to_string(index=False))
+    print("\n--- Monthly ---")
+    print(kpi2_monthly.to_string(index=False))   
