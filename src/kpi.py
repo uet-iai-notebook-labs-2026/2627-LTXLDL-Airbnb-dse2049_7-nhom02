@@ -166,3 +166,79 @@ def load_listings_imputed(
         snap: grp.drop(columns=["_snap_key"]).reset_index(drop=True)
         for snap, grp in imputed.groupby("_snap_key")
     }
+
+### KPI 1 - Tốc độ tăng trưởng số listing
+def _active_mask(df: pd.DataFrame) -> pd.Series:
+    """Listing đang hoạt động: còn mở lịch & (còn ngày trống | có review 12 tháng gần đây)."""
+    has_av = _as_bool(df["has_availability"])
+    avail = df["availability_365"].fillna(0) > 0
+    recent = df["number_of_reviews_ltm"].fillna(0) > 0
+    return has_av & (avail | recent)
+
+
+def compute_kpi_1(listings: dict, params: Optional[dict] = None) -> pd.DataFrame:
+    """So sánh với snapshot liền trước.
+    n_listings         : số id duy nhất
+    n_active           : số listing đang hoạt động (xem _active_mask)
+    n_new / n_dropped  : id xuất hiện mới / biến mất so với snapshot trước
+    n_first_review_new : số listing có first_review rơi vào khoảng (trước, hiện tại]
+    *_growth_pct       : % thay đổi so với snapshot trước
+    *_growth_per_day   : thay đổi trung bình mỗi ngày giữa hai lần scrape
+    """
+    need = ["id", "last_scraped", "first_review", "has_availability",
+            "availability_365", "number_of_reviews_ltm"]
+    rows, prev = [], None
+    for snap in sorted(listings):
+        df = listings[snap]
+        _need(df, need, "kpi_1")
+
+        ids = set(df["id"].dropna())
+        scraped = pd.to_datetime(df["last_scraped"], errors="coerce").max()
+        if pd.isna(scraped):                      # dự phòng nếu cột ngày hỏng
+            scraped = pd.Timestamp(snap)
+        n_active = int(_active_mask(df).sum())
+
+        row = {"snapshot": snap, "last_scraped": scraped.date(),
+               "n_listings": len(ids), "n_active": n_active,
+               "n_new": np.nan, "n_dropped": np.nan, "n_first_review_new": np.nan,
+               "days_since_prev": np.nan,
+               "listing_growth_pct": np.nan, "listing_growth_per_day": np.nan,
+               "active_growth_pct": np.nan, "active_growth_per_day": np.nan}
+
+        if prev is not None:
+            days = (scraped - prev["scraped"]).days
+            fr = df["first_review"]
+            row.update({
+                "n_new": len(ids - prev["ids"]),
+                "n_dropped": len(prev["ids"] - ids),
+                "n_first_review_new": int(((fr > prev["scraped"]) & (fr <= scraped)).sum()),
+                "days_since_prev": days,
+                "listing_growth_pct": _safe_pct(len(ids), len(prev["ids"])),
+                "listing_growth_per_day": (len(ids) - len(prev["ids"])) / days if days > 0 else np.nan,
+                "active_growth_pct": _safe_pct(n_active, prev["n_active"]),
+                "active_growth_per_day": (n_active - prev["n_active"]) / days if days > 0 else np.nan,
+            })
+        rows.append(row)
+        prev = {"ids": ids, "scraped": scraped, "n_active": n_active}
+    return pd.DataFrame(rows)
+
+
+if __name__ == "__main__":
+    import yaml
+
+    # Đổi lại đúng tên file yaml trong thư mục configs/ của nhóm bạn
+    config_path = Path("configs/city.yaml")  
+    with open(config_path, "r", encoding="utf-8") as f:
+        config = yaml.safe_load(f)
+
+    print("1. Đang đọc dữ liệu reviews và listings (có nội suy giá)...")
+    reviews = load_all(config, "review")
+    listings = load_listings_imputed(config, reviews)
+
+    for snap, df in listings.items():
+        n_na = df["price"].isna().sum()
+        print(f"   - Snapshot {snap}: {len(df)} dòng | còn thiếu giá: {n_na}")
+
+    print("\n2. Đang tính KPI 1...")
+    kpi1 = compute_kpi_1(listings)
+    print(kpi1.to_string(index=False))
