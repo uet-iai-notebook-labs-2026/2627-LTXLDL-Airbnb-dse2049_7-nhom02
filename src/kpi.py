@@ -1,3 +1,4 @@
+import warnings
 from pathlib import Path
 from typing import Optional
 import numpy as np
@@ -48,6 +49,22 @@ def _as_bool(s: pd.Series) -> pd.Series:
     if s.dtype == bool:
         return s
     return s.astype(str).str.lower().isin(["t", "true", "1"])
+
+def _to_num(df: pd.DataFrame, col: str, kpi: str) -> pd.Series:
+    """Ép về số; giá trị không ép được -> NaN nhưng CÓ CẢNH BÁO (tránh mất dữ liệu âm thầm)."""
+    raw = df[col]
+    out = pd.to_numeric(raw, errors="coerce")
+    has_value = raw.notna() & raw.astype(str).str.strip().ne("")
+    n_bad = int((out.isna() & has_value).sum())
+    if n_bad:
+        warnings.warn(f"{kpi}: {n_bad} giá trị của '{col}' không ép được sang số (đã thành NaN)")
+    return out
+
+
+def _has_text(s: pd.Series) -> pd.Series:
+    """True nếu ô có nội dung thật: NaN, '', '  ', 'nan', 'None', 'null' đều tính là không có."""
+    t = s.fillna("").astype(str).str.strip().str.lower()
+    return ~t.isin(["", "nan", "none", "null"])
 
 
 def _safe_pct(new, old):
@@ -227,7 +244,7 @@ def compute_kpi_2(calendars: dict, listings: dict, params: Optional[dict] = None
     """Trả về (daily, monthly).
     Quy ước: 
     1. đêm đã đặt => available == False (calendar không phân biệt đã đặt và chủ chặn
-    lịch => đây là CẬN TRÊN của doanh thu thật). 
+    lịch => cận trên của doanh thu thật). 
     2. Loại dòng minimum_nights > max_minimum_nights (lịch chặn ảo, rule R_OUT_02)
     3. Các snapshot chồng lấn ngày (R_DUP_02): với mỗi (listing_id, date) giữ dòng của
     snapshot mới nhất.
@@ -273,6 +290,60 @@ def compute_kpi_2(calendars: dict, listings: dict, params: Optional[dict] = None
                     avg_occupancy=("occupancy_rate", "mean"))
                .reset_index())
     return daily, monthly
+
+### KPI 3 - Mức tập trung chủ nhà đa sở hữu
+def compute_kpi_3(listings: dict, params: Optional[dict] = None) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Trả về (summary theo snapshot, top_hosts theo snapshot).
+
+    Host 'đa sở hữu' = calculated_host_listings_count >= multi_host_threshold.
+    HHI = tổng bình phương thị phần doanh thu của host (thang 0-10.000).
+    """
+    params = params or {}
+    thr = params.get("multi_host_threshold", 3)
+    top_n = params.get("top_n_hosts", 10)
+    need = ["id", "host_id", "calculated_host_listings_count",
+            "estimated_revenue_l365d", "host_is_superhost", "license"]
+
+    summaries, tops = [], []
+    for snap in sorted(listings):
+        df = listings[snap].copy()
+        _need(df, need, "kpi_3")
+
+        df["n_host_listings"] = _to_num(df, "calculated_host_listings_count", "kpi_3").fillna(1)
+        df["is_multi"] = df["n_host_listings"] >= thr
+        df["revenue"] = _to_num(df, "estimated_revenue_l365d", "kpi_3").fillna(0)
+        df["is_superhost"] = _as_bool(df["host_is_superhost"])   # chuẩn hoá trước groupby
+        df["has_license"] = _has_text(df["license"])
+        total_rev = df["revenue"].sum()
+
+        host = (df.groupby("host_id")
+                .agg(host_name=("host_name", "first") if "host_name" in df.columns
+                     else ("host_id", "first"),
+                     n_listings_city=("n_host_listings", "max"),
+                     n_listings_in_data=("id", "nunique"),
+                     revenue=("revenue", "sum"),
+                     is_superhost=("is_superhost", "max"))
+                .reset_index()
+                .sort_values("revenue", ascending=False))
+        host["revenue_share"] = host["revenue"] / total_rev if total_rev else np.nan
+
+        summaries.append({
+            "snapshot": snap,
+            "n_listings": len(df),
+            "n_hosts": len(host),
+            "multi_host_threshold": thr,
+            "share_listings_multi_host": df["is_multi"].mean(),
+            "share_revenue_multi_host": df.loc[df["is_multi"], "revenue"].sum() / total_rev
+            if total_rev else np.nan,
+            # min_count=1: nếu mọi thị phần là NaN (total_rev == 0) thì trả NaN, không phải 0.0
+            f"top{top_n}_host_revenue_share": host["revenue_share"].head(top_n).sum(min_count=1),
+            "hhi_revenue": float((host["revenue_share"] ** 2).sum(min_count=1) * 10_000),
+            "share_superhost_listings": df["is_superhost"].mean(),
+            "share_with_license": df["has_license"].mean(),
+        })
+        tops.append(host.head(top_n).assign(snapshot=snap, rank=range(1, min(top_n, len(host)) + 1)))
+
+    return pd.DataFrame(summaries), pd.concat(tops, ignore_index=True)
 
 
 if __name__ == "__main__":
