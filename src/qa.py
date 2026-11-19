@@ -279,7 +279,6 @@ def clean_calendar_df(df : pd.DataFrame, snapshot_date : str) -> pd.DataFrame:
     df = df.copy()
     df['listing_id'] = pd.to_numeric(df['listing_id'], errors = 'coerce').astype('Int64')
     df['date'] = pd.to_datetime(df['date'], errors = 'coerce')
-    df = df.drop_duplicates(subset=['listing_id', 'date'], keep = 'first')
     df['snapshot_date'] = snapshot_date
 
     df['available'] = (df['available'] == 't')
@@ -320,6 +319,9 @@ def clean_data(config, force_reload = True):
     required_files = config['required_files']
     data_root = config['data_root']
     data_processed_path = config['data_processed']
+    qa_rules = config.get('qa', {}).get('rules', {})
+
+    seen_keys = set()
 
     for snapshot in snapshots:
         print('='*50)
@@ -362,17 +364,21 @@ def clean_data(config, force_reload = True):
         #Lọc các bảng listing, review, calendar, handle_label, llm_label
         listing_path = snapshot_silver_path / 'listing.parquet'
         listing = pd.read_parquet(listing_path)
-        df_listing = clean_listing_df(listing,snapshot)
+        raw_listing = listing.copy()
+        df_listing = clean_listing_df(listing, snapshot)
+        df_listing = flag_listing(df_listing, raw_listing, qa_rules, wards=set(wards))
         df_listing.to_parquet(snapshot_gold_path / 'listing.parquet', index = False)
 
         review_path = snapshot_silver_path / 'review.parquet'
         review = pd.read_parquet(review_path)
-        df_review = clean_reviews_df(review,snapshot, 'reviews')
+        df_review = clean_reviews_df(review, snapshot, 'reviews')
+        df_review = flag_review(df_review, qa_rules)
         df_review.to_parquet(snapshot_gold_path / 'review.parquet', index = False)
 
         calendar_path = snapshot_silver_path / 'calendar.parquet'
         calendar = pd.read_parquet(calendar_path)
         df_calendar = clean_calendar_df(calendar, snapshot)
+        df_calendar = flag_calendar(df_calendar, qa_rules, seen_keys=seen_keys)
         df_calendar.to_parquet(snapshot_gold_path / 'calendar.parquet', index = False)
 
         llm_label_path = snapshot_silver_path / 'llm_label.csv'
@@ -385,14 +391,184 @@ def clean_data(config, force_reload = True):
         df_handle_label = clean_reviews_df(handle_label, snapshot, 'handle_label')
         df_handle_label.to_csv(snapshot_gold_path / 'handle_label.csv', encoding = 'utf-8-sig', index = False)
 
+def add_flag(df:pd.DataFrame, mask:pd.Series, flag:str):
+    df.loc[mask,"qa_valid"] = False
+    df.loc[mask, "qa_flags"] = df.loc[mask, "qa_flags"].apply(lambda f: f"{f}; {flag}".strip(";") if f else flag)
+
+def flag_listing(df:pd.DataFrame, raw_df: pd.DataFrame, qa_rules:dict, wards: set = None) -> pd.DataFrame:
+    df = df.copy()
+    if "qa_valid" not in df.columns:
+        df["qa_valid"] = True
+        df["qa_flags"] = ""
+    #trùng trong cùng mốc
+    r_dup01 = qa_rules.get("R_DUP_01", {})
+    dup_cols = r_dup01.get("tables", {}).get("listings", {}).get("subset", ["id"])
+    add_flag(df, df.duplicated(subset = dup_cols), r_dup01.get("flag", "DUP_IN_SNAPSHOT"))
+    
+    #kiểu giá chuyển sai
+    r_typ01 = qa_rules.get("R_TYP_01", {})
+    invalid_price = raw_df["price"].notna() & df["price"].isna()
+    add_flag(df, invalid_price, r_typ01.get("flag", "INVALID_PRICE_FORMAT"))
+    
+    #kiểu ngày sai 
+    r_typ02 = qa_rules.get("R_TYP_02", {})
+    date_cols = r_typ02.get("date_columns", {}).get("listings", ["last_scraped", "first_review"])
+    invalid_date = (raw_df[date_cols].notna() & df[date_cols].isna()).any(axis=1)
+    add_flag(df, invalid_date, r_typ02.get("flag", "INVALID_DATE_FORMAT"))
+    
+    #thiếu giá hoặc thiếu doanh thu từ gốc
+    r_mis01 = qa_rules.get("R_MIS_01", {})
+    missing_val = raw_df["price"].isna() | raw_df["estimated_revenue_l365d"].isna()
+    add_flag(df, missing_val, r_mis01.get("flag", "MISSING_PRICE"))
+    
+    #ngoại lai
+    r_out01 = qa_rules.get("R_OUT_01", {})
+    Q3 = df["price"].quantile(0.75)
+    IQR = Q3 - df["price"].quantile(0.25)
+    outlier = (df["price"] <= 0) | (df["price"] > Q3 + 1.5 * IQR)
+    add_flag(df, outlier, r_out01.get("flag", "PRICE_OUTLIER"))
+
+    #không khớp neighbourhood
+    r_cat01 = qa_rules.get("R_CAT_01", {})
+    add_flag(df, ~df["neighbourhood_cleansed"].isin(wards), r_cat01.get("flag", "UNMATCHED_NEIGHBOURHOOD"))
+    
+    #room type không hợp lệ
+    r_cat02 = qa_rules.get("R_CAT_02", {})
+    valid_rooms = set(r_cat02.get("valid_values", ["Entire home/apt", "Private room"]))
+    add_flag(df, ~df["room_type"].isin(valid_rooms), r_cat02.get("flag", "INVALID_ROOM_TYPE"))
+    
+    return df
+
+def flag_calendar(df:pd.DataFrame, qa_rules:dict, seen_keys: set = None):
+    df = df.copy()
+    if "qa_valid" not in df.columns:
+        df["qa_valid"] = True
+        df["qa_flags"] = ""
+    #trùng (listing_id, date) trong cùng mốc
+    r_dup01 = qa_rules.get("R_DUP_01", {})
+    dup_cols = r_dup01.get("tables", {}).get("calendar", {}).get("subset", ["listing_id", "date"])
+    add_flag(df, df.duplicated(subset = dup_cols, keep = "first"), r_dup01.get("flag", "DUP_IN_SNAPSHOT"))
+   
+   #trùng lặp lại trong các snapshot
+    if seen_keys is not None:
+        r_dup02 = qa_rules.get("R_DUP_02", {})
+        pairs = list(zip(df["listing_id"], df["date"]))
+        cross_dup = pd.Series(pairs, index = df.index).isin(seen_keys)
+        add_flag(df, cross_dup, r_dup02.get("flag", "DUP_CROSS_SNAPSHOT"))
+        seen_keys.update(pairs)
+
+    #ngoại lai số đêm tối thiểu
+    r_out02 = qa_rules.get("R_OUT_02", {})
+    add_flag(df, df["minimum_nights"] > 365, r_out02.get("flag", "BLOCKED_UNREALISTIC")) 
+
+    return df
+
+def flag_review(df: pd.DataFrame, qa_rules: dict):
+    df = df.copy()
+    if "qa_valid" not in df.columns:
+        df["qa_valid"] = True
+        df["qa_flags"] = ""
+    #trùng lặp id 
+    r_dup01 = qa_rules.get("R_DUP_01", {})
+    dup_cols = r_dup01.get("tables", {}).get("reviews", {}).get("subset", ["id"])
+    add_flag(df, df.duplicated(subset=dup_cols, keep="first"), r_dup01.get("flag", "DUP_IN_SNAPSHOT"))
+    
+    #comment rỗng hoặc độ dài < 3
+    r_mis02 = qa_rules.get("R_MIS_02", {})
+    empty_comment = df["comments"].isna() | (df["comments"].astype(str).str.len() < 3)
+    add_flag(df, empty_comment, r_mis02.get("flag", "EMPTY_REVIEW"))
+
+    return df
+
+def count_flagged_rows(df: pd.DataFrame, flag_code: str) -> int:
+    if 'qa_flags' not in df.columns:
+        return 0
+    return df['qa_flags'].str.contains(flag_code, na=False).sum()
+
+def calc_kpi_impact(rule_id: str, df: pd.DataFrame, valid_df: pd.DataFrame, table_name: str):
+    if table_name == 'listings':
+        if rule_id in ['R_OUT_01', 'R_TYP_01']:
+            val_b = df['price'].mean()
+            val_a = valid_df['price'].mean()
+            return 'KPI 2', 'Mean Price (ZAR)', round(val_b, 2) if pd.notna(val_b) else 0.0, round(val_a, 2) if pd.notna(val_a) else 0.0
+        elif rule_id in ['R_MIS_01', 'R_CAT_01']:
+            val_b = df['estimated_revenue_l365d'].sum()
+            val_a = valid_df['estimated_revenue_l365d'].sum()
+            return 'KPI 4', 'Total Revenue (ZAR)', round(val_b, 2) if pd.notna(val_b) else 0.0, round(val_a, 2) if pd.notna(val_a) else 0.0
+        elif rule_id in ['R_CAT_02', 'R_DUP_01', 'R_TYP_02']:
+            act_b = ((df['has_availability'] == True) & ((df['availability_365'] > 0) | (df['number_of_reviews_ltm'] > 0))).sum()
+            act_a = ((valid_df['has_availability'] == True) & ((valid_df['availability_365'] > 0) | (valid_df['number_of_reviews_ltm'] > 0))).sum()
+            return 'KPI 1', 'Active Listings Count', int(act_b), int(act_a)
+    elif table_name == 'calendar':
+        if rule_id in ['R_DUP_01', 'R_DUP_02', 'R_OUT_02']:
+            booked_b = (df['available'] == False).sum()
+            booked_a = (valid_df['available'] == False).sum()
+            return 'KPI 2', 'Booked Nights Count', int(booked_b), int(booked_a)
+    elif table_name == 'reviews':
+        if rule_id in ['R_DUP_01', 'R_MIS_02']:
+            rev_b = len(df[df['comments'].notna() & (df['comments'].astype(str).str.len() >= 3)])
+            rev_a = len(valid_df[valid_df['comments'].notna() & (valid_df['comments'].astype(str).str.len() >= 3)])
+            return 'KPI 5', 'Valid Reviews Count', int(rev_b), int(rev_a)
+
+    return 'KPI 1', 'Total Rows Count', len(df), len(valid_df)
+
+def export_qa_report(config: dict, qa_rules: dict):
+    snapshots = config['snapshots']
+    gold_path = Path(config['data_processed']) / 'gold'
+    report_rows = []
+
+    for snapshot in snapshots:
+        snap_path = gold_path / snapshot
+        
+        tables = {
+            'listings': pd.read_parquet(snap_path / 'listing.parquet'),
+            'calendar': pd.read_parquet(snap_path / 'calendar.parquet'),
+            'reviews': pd.read_parquet(snap_path / 'review.parquet')
+        }
+
+        for rule_id, rule_info in qa_rules.items():
+            flag_code = rule_info.get('flag', rule_id)
+            target_tables = [rule_info['table']] if 'table' in rule_info else list(rule_info.get('tables', {}).keys())
+            
+            for tbl_name in target_tables:
+                if tbl_name in tables:
+                    df = tables[tbl_name]
+                    valid_df = df[df['qa_valid'] == True]
+                    total_rows = len(df)
+                    
+                    flagged_rows = int(df['qa_flags'].str.contains(flag_code, na=False).sum())
+
+                    kpi_id, metric_name, kpi_before, kpi_after = calc_kpi_impact(rule_id, df, valid_df, tbl_name)
+                    delta = round(kpi_after - kpi_before, 2) if isinstance(kpi_after, (int, float)) and isinstance(kpi_before, (int, float)) else 0.0
+
+                    report_rows.append({
+                        'snapshot': snapshot,
+                        'rule_id': rule_id,
+                        'flag_code': flag_code,
+                        'table': tbl_name,
+                        'total_rows': total_rows,
+                        'rows_flagged': flagged_rows,
+                        'impact_kpi': kpi_id,
+                        'metric_name': metric_name,
+                        'kpi_val_before': kpi_before,
+                        'kpi_val_after': kpi_after,
+                        'delta': delta
+                    })
+
+    report_df = pd.DataFrame(report_rows)
+    report_path = Path("reports") / "qa_report.csv"
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    report_df.to_csv(report_path, index=False, encoding='utf-8-sig')
+    print(f"-> Đã xuất báo cáo QA: {report_path}")
+    return report_df
 
 if __name__ == '__main__':
-
     config_path = "configs/city.yaml"
     with open(config_path, 'r', encoding='utf-8') as file:
         config = yaml.safe_load(file)
-
+    qa_rules = config.get("qa", {}).get("rules", {})
     load_silver_file(config)
     # kiem_tra_guide(config)
     clean_data(config)
+    export_qa_report(config, qa_rules)
 

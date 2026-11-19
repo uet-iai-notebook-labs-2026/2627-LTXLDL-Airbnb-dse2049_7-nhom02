@@ -143,25 +143,23 @@ qa:
           subset: ["listing_id", "date"]
 
     R_TYP_01:
-      name: "Price Currency String"
+      name: "Unparseable Price Format"
       group: "Kiểu sai"
       flag: "INVALID_PRICE_FORMAT"
-      description: "Cột price dính ký tự tiền tệ ($, R), khoảng trắng hoặc ở dạng object thay vì số"
+      description: "Giá trị price không thể chuyển đổi thành số thực hợp lệ sau khi bóc tách ký hiệu tiền tệ — phát hiện bằng cách so sánh raw_listing trước và sau khi clean"
       impact_kpis: ["kpi_2", "kpi_4", "kpi_6"]
       table: "listings"
       column: "price"
-      currency_symbols_regex: "[$R,\\s]"
 
     R_TYP_02:
       name: "Date Schema Validation"
       group: "Kiểu sai"
       flag: "INVALID_DATE_FORMAT"
-      description: "Trường date không parse được theo datetime (NaT) hoặc sai chuẩn ISO"
+      description: "Trường ngày có giá trị nhưng không parse được theo chuẩn ISO YYYY-MM-DD (kết quả là NaT sau pd.to_datetime) — phát hiện bằng cách so sánh raw_listing trước và sau khi clean"
       impact_kpis: ["kpi_1", "kpi_2", "kpi_5"]
+      table: "listings"
       date_columns:
         listings: ["last_scraped", "first_review"]
-        calendar: ["date"]
-        reviews: ["date"]
 
     R_MIS_01:
       name: "Missing Price / Revenue"
@@ -180,18 +178,15 @@ qa:
       impact_kpis: ["kpi_5", "kpi_6"]
       table: "reviews"
       column: "comments"
-      min_length: 3
 
     R_OUT_01:
       name: "Extreme Price Outlier"
       group: "Ngoại lai"
       flag: "PRICE_OUTLIER"
-      description: "Giá niêm yết vô lý (<= 0 ZAR hoặc > 100.000 ZAR)"
+      description: "Giá niêm yết vượt biên trên IQR (Q3 + 1.5 * IQR) hoặc <= 0"
       impact_kpis: ["kpi_2", "kpi_4"]
       table: "listings"
       column: "price"
-      min_price: 0
-      max_price: 100000
 
     R_OUT_02:
       name: "Unrealistic Minimum Nights"
@@ -201,7 +196,6 @@ qa:
       impact_kpis: ["kpi_1", "kpi_2", "kpi_6"]
       table: "calendar"
       column: "minimum_nights"
-      max_nights: 365
 
     R_CAT_01:
       name: "Neighbourhood Mismatch"
@@ -225,6 +219,7 @@ qa:
       valid_values:
         - "Entire home/apt"
         - "Private room"
+        
 llm: {}
 
 kpi:
