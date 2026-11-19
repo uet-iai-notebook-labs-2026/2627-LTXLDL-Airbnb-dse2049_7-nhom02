@@ -158,6 +158,12 @@ def impute_missing_prices(
     choices = [price_inside_interp, price_ffill, price_bfill]
     df["price"] = np.select(conditions, choices, default=np.nan)
 
+    # 7. Bù estimated_revenue_l365d bị thiếu bằng price * estimated_occupancy_l365d
+    if {"estimated_revenue_l365d", "estimated_occupancy_l365d"}.issubset(df.columns):
+        rev = pd.to_numeric(df["estimated_revenue_l365d"], errors="coerce")
+        occ = pd.to_numeric(df["estimated_occupancy_l365d"], errors="coerce")
+        df["estimated_revenue_l365d"] = rev.fillna(df["price"] * occ)
+
     return df
 
 
