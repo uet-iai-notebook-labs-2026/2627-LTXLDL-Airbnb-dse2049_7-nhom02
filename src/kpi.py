@@ -114,6 +114,7 @@ def impute_missing_prices(
             df_rev.groupby("listing_id")["date"]
             .agg(rev_min="min", rev_max="max")
             .reset_index()
+            .rename(columns={"listing_id": "_rev_lid"})  # tránh trùng tên với cột listing_id của df
         )
         df = df.merge(rev_bounds, left_on="id", right_on="listing_id", how="left")
         df["first_review"] = df["first_review"].fillna(df["rev_min"])
@@ -134,11 +135,14 @@ def impute_missing_prices(
     n_l30d = pd.to_numeric(df["number_of_reviews_l30d"], errors="coerce").fillna(0)
     n_ltm = pd.to_numeric(df["number_of_reviews_ltm"], errors="coerce").fillna(0)
     cond_recent_traffic = (n_l30d > 0) | (n_ltm > 0)
-    is_active = cond_in_review_range | cond_available | cond_recent_traffic
+    # phải đang mở & có bằng chứng hoạt động (nếu chỉ cần has_availability thì gần như listing nào cũng active)
+    is_active = cond_available & (cond_in_review_range | cond_recent_traffic)
 
     # 4. Nội suy tuyến tính mốc ở giữa
-    price_inside_interp = df.groupby("id")["price"].transform(
-        lambda s: s.interpolate(method="linear", limit_area="inside")
+    price_inside_interp = (df.set_index("snapshot_date")
+                           .groupby("id")["price"]
+                           .transform(lambda s: s.interpolate(method="time", limit_area="inside")
+                           .to_numpy())
     )
 
     # 5. ffill, bfill nếu đủ đk
