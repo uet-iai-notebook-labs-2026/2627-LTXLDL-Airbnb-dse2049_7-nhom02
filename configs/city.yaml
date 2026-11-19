@@ -247,6 +247,8 @@ kpi:
   kpi_2:
     name: "Tổng nguồn thu thị trường theo ngày"
     description: "Ước tính dòng tiền và doanh thu lưu trú toàn thị trường theo từng ngày"
+    params:
+      max_minimum_nights: 365
     tables:
       listings:
         columns:
@@ -264,6 +266,9 @@ kpi:
   kpi_3:
     name: "Chỉ số tập trung chủ nhà đa sở hữu"
     description: "Phân biệt doanh nghiệp/công ty quản lý bất động sản và chủ nhà cá nhân kiếm thêm thu nhập"
+    params:
+      multi_host_threshold: 3
+      top_n_hosts: 10
     tables:
       listings:
         columns:
