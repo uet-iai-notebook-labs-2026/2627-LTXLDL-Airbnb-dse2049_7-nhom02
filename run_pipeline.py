@@ -7,6 +7,7 @@ from pathlib import Path
 
 from src.download import main as download_data
 from src.qa import main as qa_data
+from src.kpi import main as kpi_data
 
 def main():
     # 1. Khai báo tham số được nhận từ terminal
@@ -45,6 +46,10 @@ def main():
     
     # Lọc và làm sạch (qa.py)
     qa_data(config)
+
+    # Tính và xuất KPI (kpi.py)
+    print("Tính toán các chỉ số KPI")
+    kpi_data(config)
 
     print("ĐÃ CHẠY XONG BƯỚC DOWNLOAD VÀ LÀM SẠCH.")
 
