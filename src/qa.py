@@ -592,6 +592,7 @@ def export_qa_report(config: dict, qa_rules: dict):
                     total_rows = len(df)
                     
                     flagged_rows = int(df['qa_flags'].str.contains(flag_code, na=False).sum())
+                    pct_flagged = round((flagged_rows / total_rows) * 100, 2) if total_rows > 0 else 0.0
 
                     kpi_id, metric_name, kpi_before, kpi_after = calc_kpi_impact(rule_id, df, valid_df, tbl_name)
                     delta = round(kpi_after - kpi_before, 2) if isinstance(kpi_after, (int, float)) and isinstance(kpi_before, (int, float)) else 0.0
@@ -603,6 +604,7 @@ def export_qa_report(config: dict, qa_rules: dict):
                         'table': tbl_name,
                         'total_rows': total_rows,
                         'rows_flagged': flagged_rows,
+                        'pct_flagged': f"{pct_flagged}%",
                         'impact_kpi': kpi_id,
                         'metric_name': metric_name,
                         'kpi_val_before': kpi_before,
@@ -626,5 +628,4 @@ if __name__ == '__main__':
     # kiem_tra_guide(config)
     clean_data(config)
     export_qa_report(config, qa_rules)
-    main(config)
 
