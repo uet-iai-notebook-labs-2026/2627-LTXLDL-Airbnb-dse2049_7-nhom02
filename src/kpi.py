@@ -113,10 +113,8 @@ def impute_missing_prices(
         rev_bounds = (
             df_rev.groupby("listing_id")["date"]
             .agg(rev_min="min", rev_max="max")
-            .reset_index()
-            .rename(columns={"listing_id": "_rev_lid"})  # tránh trùng tên với cột listing_id của df
         )
-        df = df.merge(rev_bounds, left_on="id", right_on="listing_id", how="left")
+        df = df.merge(rev_bounds, left_on="id", right_index=True, how="left") #right_index=True, không tạo cột phụ
         df["first_review"] = df["first_review"].fillna(df["rev_min"])
         df["last_review"] = df["last_review"].fillna(df["rev_max"])
         df = df.drop(columns=["rev_min", "rev_max", "listing_id"], errors="ignore")
@@ -141,9 +139,8 @@ def impute_missing_prices(
     # 4. Nội suy tuyến tính mốc ở giữa
     price_inside_interp = (df.set_index("snapshot_date")
                            .groupby("id")["price"]
-                           .transform(lambda s: s.interpolate(method="time", limit_area="inside")
-                           .to_numpy())
-    )
+                           .transform(lambda s: s.interpolate(method="time", limit_area="inside"))
+                           .reset_index(drop=True))
 
     # 5. ffill, bfill nếu đủ đk
     price_ffill = df.groupby("id")["price"].transform(lambda s: s.ffill())
@@ -349,31 +346,48 @@ def compute_kpi_3(listings: dict, params: Optional[dict] = None) -> tuple[pd.Dat
 
     return pd.DataFrame(summaries), pd.concat(tops, ignore_index=True)
 
+def _kpi_params(config: dict, key: str) -> dict:
+    """Lấy dict tham số của từng KPI từ config."""
+    return config.get("kpi", {}).get(key, {}).get("params") or {}
+
+
+def main(config: dict) -> dict[str, pd.DataFrame]:
+    """Tính toàn bộ KPI hiện có và xuất csv vào config['data_processed']."""
+    out_dir = Path(config["data_processed"])
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    print("1. Đọc dữ liệu reviews, listings (có nội suy giá) và calendars...")
+    reviews = load_all(config, "review")
+    listings = load_listings_imputed(config, reviews)
+    calendars = load_all(config, "calendar", columns=CALENDAR_COLS)
+
+    print("2. Tính toán KPI 1, KPI 2, KPI 3...")
+    kpi_1 = compute_kpi_1(listings, _kpi_params(config, "kpi_1"))
+    kpi_2_daily, kpi_2_monthly = compute_kpi_2(calendars, listings, _kpi_params(config, "kpi_2"))
+    kpi_3_summary, kpi_3_top_hosts = compute_kpi_3(listings, _kpi_params(config, "kpi_3"))
+
+    outputs = {
+        "kpi_1.csv": kpi_1,
+        "kpi_2_daily.csv": kpi_2_daily,
+        "kpi_2_monthly.csv": kpi_2_monthly,
+        "kpi_3_summary.csv": kpi_3_summary,
+        "kpi_3_top_hosts.csv": kpi_3_top_hosts,
+    }
+
+    print(f"3. Xuất file CSV vào {out_dir}...")
+    for filename, df in outputs.items():
+        path = out_dir / filename
+        df.to_csv(path, index=False, encoding="utf-8-sig")
+        print(f"   - Đã lưu {path} ({len(df)} dòng)")
+
+    return outputs
+
 
 if __name__ == "__main__":
     import yaml
 
-    config_path = Path("configs/city.yaml")  
-    with open(config_path, "r", encoding="utf-8") as f:
+    config_path = Path("configs/city.yaml")
+    with config_path.open("r", encoding="utf-8") as f:
         config = yaml.safe_load(f)
 
-    print("1. Đọc dữ liệu reviews và listings (có nội suy giá)")
-    reviews = load_all(config, "review")
-    listings = load_listings_imputed(config, reviews)
-
-    for snap, df in listings.items():
-        n_na = df["price"].isna().sum()
-        print(f"   - Snapshot {snap}: {len(df)} dòng | còn thiếu giá: {n_na}")
-
-    print("\n2. KPI 1")
-    kpi1 = compute_kpi_1(listings)
-    print(kpi1.to_string(index=False))
-
-    print("\n3. KPI 2")
-    calendars = load_all(config, "calendar", columns=CALENDAR_COLS)
-    kpi2_daily, kpi2_monthly = compute_kpi_2(calendars, listings)
-
-    print("--- Daily (5 dòng đầu) ---")
-    print(kpi2_daily.head().to_string(index=False))
-    print("\n--- Monthly ---")
-    print(kpi2_monthly.to_string(index=False))   
+    main(config)
