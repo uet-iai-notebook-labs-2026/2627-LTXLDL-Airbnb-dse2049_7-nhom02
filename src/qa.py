@@ -206,7 +206,7 @@ def load_silver_file(config: dict, force_reload: bool = False) -> None:
             print(f"Đã lưu {file_name} ({len(df)} dòng) vào {snapshot_file_path / file_name}")
 
 
-def clean_listing_df(df: pd.DataFrame, snapshot_date: str, name : str) -> pd.DataFrame:
+def clean_listing_df(df: pd.DataFrame, snapshot_date: str, name: str = 'listing') -> pd.DataFrame:
     """
     Chuẩn hóa kiểu dữ liệu, làm sạch văn bản và khởi tạo cờ QA cho bảng Listings.
 
@@ -294,7 +294,7 @@ def clean_listing_df(df: pd.DataFrame, snapshot_date: str, name : str) -> pd.Dat
     return df
 
 
-def clean_calendar_df(df: pd.DataFrame, snapshot_date: str, name : str) -> pd.DataFrame:
+def clean_calendar_df(df: pd.DataFrame, snapshot_date: str, name: str = 'calendar') -> pd.DataFrame:
     """
     Chuẩn hóa kiểu dữ liệu, khử trùng lặp và khởi tạo cờ QA cho bảng Calendar.
 
@@ -419,9 +419,8 @@ def cleaning_data(config: dict, force_reload: bool = True) -> None:
         listing_path = snapshot_silver_path / 'listing.parquet'
         listing = pd.read_parquet(listing_path)
         raw_listing = listing.copy()
-        df_listing = clean_listing_df(listing, snapshot)
+        df_listing = clean_listing_df(listing, snapshot, 'listing')
         df_listing = flag_listing(df_listing, raw_listing, qa_rules, wards=set(wards))
-        df_listing = clean_listing_df(listing,snapshot, 'listing')
         df_listing.to_parquet(snapshot_gold_path / 'listing.parquet', index = False)
 
         review_path = snapshot_silver_path / 'review.parquet'
@@ -432,7 +431,7 @@ def cleaning_data(config: dict, force_reload: bool = True) -> None:
 
         calendar_path = snapshot_silver_path / 'calendar.parquet'
         calendar = pd.read_parquet(calendar_path)
-        df_calendar = clean_calendar_df(calendar, snapshot)
+        df_calendar = clean_calendar_df(calendar, snapshot, 'calendar')
         df_calendar = flag_calendar(df_calendar, qa_rules, seen_keys=seen_keys)
         df_calendar.to_parquet(snapshot_gold_path / 'calendar.parquet', index = False)
 
@@ -445,6 +444,8 @@ def cleaning_data(config: dict, force_reload: bool = True) -> None:
         handle_label = pd.read_csv(handle_label_path)
         df_handle_label = clean_reviews_df(handle_label, snapshot, 'handle_label')
         df_handle_label.to_csv(snapshot_gold_path / 'handle_label.csv', encoding = 'utf-8-sig', index = False)
+
+clean_data = cleaning_data
 
 def add_flag(df:pd.DataFrame, mask:pd.Series, flag:str):
     df.loc[mask,"qa_valid"] = False
@@ -626,6 +627,6 @@ if __name__ == '__main__':
     qa_rules = config.get("qa", {}).get("rules", {})
     load_silver_file(config)
     # kiem_tra_guide(config)
-    clean_data(config)
+    cleaning_data(config)
     export_qa_report(config, qa_rules)
 
