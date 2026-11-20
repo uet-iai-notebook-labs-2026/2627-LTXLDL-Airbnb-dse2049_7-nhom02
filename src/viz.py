@@ -6,12 +6,11 @@ Mỗi hàm plot_* độc lập; thiếu file CSV nào thì bỏ qua biểu đồ
 Khi thêm KPI: thêm hàm plot_kpi_x -> đăng ký vào PLOTTERS
 """
 import calendar
+import re
 import warnings
 from pathlib import Path
 from typing import Optional
-
 import matplotlib
-
 matplotlib.use("Agg") 
 import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
@@ -84,7 +83,10 @@ def _label_bars(ax, bars, fmt="{:,.0f}", fontsize=8):
             ax.annotate(fmt.format(h), (b.get_x() + b.get_width() / 2, h),
                         ha="center", va="bottom", fontsize=fontsize,
                         xytext=(0, 2), textcoords="offset points")
-
+            
+def _short(text, n=22) -> str:
+    text = "" if pd.isna(text) else str(text)
+    return text if len(text) <= n else text[: n - 1] + "…"
 
 ### KPI 1 
 def plot_kpi_1(in_dir: Path, out_dir: Path, config: dict) -> list:
@@ -239,8 +241,105 @@ def _read_snapshot_dates(in_dir: Path) -> list:
     col = "snapshot" if "snapshot" in d.columns else "last_scraped"
     return list(pd.to_datetime(d[col], errors="coerce").dropna())
 
+### KPI 3
+def plot_kpi_3(in_dir: Path, out_dir: Path, config: dict) -> list:
+    summ = _read(in_dir / "kpi_3_summary.csv")
+    top = _read(in_dir / "kpi_3_top_hosts.csv")
+    if summ is None:
+        return []
+    summ = summ.sort_values("snapshot")
+    cur = config.get("currency", "ZAR")
+    sym = "R" if cur == "ZAR" else cur
+    top_col = next((c for c in summ.columns if re.fullmatch(r"top\d+_host_revenue_share", c)), None)
+
+    has_top = top is not None
+    fig, axes = plt.subplots(1, 2 if has_top else 1, figsize=(13 if has_top else 7, 5), squeeze=False)
+    axes = axes[0]
+
+    # 1. Mức tập trung theo thời gian
+    ax = axes[0]
+    xs = summ["snapshot"].astype(str)
+    series = [("share_listings_multi_host", "Tỷ lệ listing của host đa sở hữu", C_MAIN),
+              ("share_revenue_multi_host", "Tỷ lệ doanh thu của host đa sở hữu", C_ACCENT)]
+    if top_col:
+        n = re.search(r"\d+", top_col).group()
+        series.append((top_col, f"Tỷ lệ doanh thu top {n} host", C_GOOD))
+    plotted = [(c, l, k) for c, l, k in series if c in summ.columns and summ[c].notna().any()]
+    for col, label, color in plotted:
+        ax.plot(xs, summ[col], marker="o", lw=2, color=color, label=label)
+    # nhãn %: tại mỗi snapshot, đường cao nhất ghi phía trên, thấp nhất ghi phía dưới
+    # đường ở giữa ghi lệch sang phải -> kbh dính chữ dù các đường sát nhau
+    for i, xi in enumerate(xs):
+        vals = [(summ[c].iloc[i], k) for c, _l, k in plotted if pd.notna(summ[c].iloc[i])]
+        vals.sort(key=lambda t: t[0])
+        for rank, (v, color) in enumerate(vals):
+            if len(vals) == 1 or rank == len(vals) - 1:
+                kw = dict(va="bottom", ha="center", xytext=(0, 6))
+            elif rank == 0:
+                kw = dict(va="top", ha="center", xytext=(0, -9))
+            else:
+                kw = dict(va="bottom", ha="left", xytext=(7, 2))
+            ax.annotate(f"{v * 100:.0f}%", (i, v), fontsize=8, color=color, textcoords="offset points", **kw)
+    ax.margins(x=0.12)
+    ymax = max([summ[c].max() for c, _l, _k in plotted], default=1)
+    ax.yaxis.set_major_formatter(_pct_fmt())
+    ax.set_ylim(0, min(1.05, max(ymax * 1.7, 0.3)))  # chừa chỗ phía trên cho chú giải
+    ax.set_title("Mức tập trung chủ nhà theo snapshot")
+    if plotted:
+        ax.legend(frameon=False, fontsize=8, loc="upper left")
+    else:
+        ax.text(0.5, 0.5, "Chưa có dữ liệu doanh thu", transform=ax.transAxes, ha="center", va="center", color=C_GREY)
+
+    if "hhi_revenue" in summ.columns and summ["hhi_revenue"].notna().any():
+        ax_h = ax.twinx()
+        hb = ax_h.bar(xs, summ["hhi_revenue"], width=0.25, color=C_GREY, alpha=0.25)
+        for bar, v in zip(hb, summ["hhi_revenue"]):
+            if pd.notna(v):  # snapshot thiếu doanh thu -> không ghi "HHI nan"
+                ax_h.annotate(f"HHI {v:,.0f}", (bar.get_x() + bar.get_width() / 2, v),
+                              ha="center", va="bottom", fontsize=7, color=C_GREY,
+                              xytext=(0, 2), textcoords="offset points")
+        ax_h.set_ylabel("HHI doanh thu (0–10.000)", color=C_GREY)
+        ax_h.set_ylim(0, max(250, summ["hhi_revenue"].max() * 3))
+        ax_h.grid(False)
+        ax_h.spines["right"].set_visible(True)
+
+    # 2. Top host của snapshot mới nhất
+    if has_top:
+        latest = str(top["snapshot"].astype(str).max())
+        t = top[top["snapshot"].astype(str) == latest].sort_values("revenue", ascending=True)
+        ax = axes[1]
+        def _lab(r):
+            name = _short(r.host_name) if pd.notna(r.host_name) and str(r.host_name).strip() else f"Host {r.host_id}"
+            n = pd.to_numeric(r.n_listings_city, errors="coerce")
+            return f"{name} ({int(n)} phòng)" if pd.notna(n) else name
+        labels = [_lab(r) for r in t.itertuples()]
+        # nhãn trùng (tên, số phòng) -> thêm host_id để phân biệt
+        if len(set(labels)) < len(labels):
+            labels = [f"{l} #{r.host_id}" if labels.count(l) > 1 else l for l, r in zip(labels, t.itertuples())]
+        rev = pd.to_numeric(t["revenue"], errors="coerce").fillna(0)
+        ypos = list(range(len(labels)))  # host trùng nhãn vẫn có thanh riêng
+        bars = ax.barh(ypos, rev, color=C_MAIN)
+        ax.set_yticks(ypos)
+        ax.set_yticklabels(labels)
+        for b, sh in zip(bars, pd.to_numeric(t["revenue_share"], errors="coerce")):
+            if pd.notna(sh):  # thiếu thị phần -> không ghi "nan%"
+                ax.annotate(f"{sh * 100:.1f}%", (b.get_width(), b.get_y() + b.get_height() / 2),
+                            va="center", fontsize=8, xytext=(3, 0), textcoords="offset points")
+        ax.set_xlim(0, max(rev.max(), 1) * 1.15)  # chừa chỗ cho nhãn % ở mép phải
+        ax.xaxis.set_major_formatter(_currency_fmt(sym))
+        ax.set_xlabel(f"Doanh thu ước tính 365 ngày ({cur})")
+        ax.set_title(f"Top host theo doanh thu - snapshot {latest}")
+        ax.grid(axis="y", visible=False)
+
+    fig.suptitle(f"KPI 3 - Tập trung chủ nhà đa sở hữu ({config.get('city', '')})",
+                 fontweight="bold", y=1.02)
+    fig.text(0.5, -0.03, "Lưu ý: HHI và top host chỉ tính trong mẫu listing của nhóm nên thấp hơn mức tập trung thật; " "tỷ lệ đa sở hữu dùng số phòng toàn thành phố nên đáng tin hơn.",
+             ha="center", fontsize=8, color=C_GREY)
+    fig.tight_layout()
+    return [_save(fig, out_dir, "kpi3_host_concentration.png")]
+
 ### thêm kpi ds
-PLOTTERS = [plot_kpi_1, plot_kpi_2]
+PLOTTERS = [plot_kpi_1, plot_kpi_2, plot_kpi_3]
 
 def main(config: dict) -> list:
     in_dir = Path(config["data_processed"])
