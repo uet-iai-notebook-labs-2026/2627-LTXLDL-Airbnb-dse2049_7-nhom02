@@ -8,6 +8,7 @@ from pathlib import Path
 from src.download import main as download_data
 from src.qa import main as qa_data
 from src.kpi import main as kpi_data
+from src.viz import main as viz_data
 
 def main():
     # 1. Khai báo tham số được nhận từ terminal
@@ -50,6 +51,10 @@ def main():
     # Tính và xuất KPI (kpi.py)
     print("Tính toán các chỉ số KPI")
     kpi_data(config)
+
+    # viz
+    print("Vẽ biểu đồ tự động")
+    viz_data(config)
 
     print("ĐÃ CHẠY XONG BƯỚC DOWNLOAD VÀ LÀM SẠCH.")
 
