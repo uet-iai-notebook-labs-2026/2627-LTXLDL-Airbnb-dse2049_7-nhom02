@@ -5,7 +5,7 @@
 Mỗi hàm plot_* độc lập; thiếu file CSV nào thì bỏ qua biểu đồ đó và báo. 
 Khi thêm KPI: thêm hàm plot_kpi_x -> đăng ký vào PLOTTERS
 """
-#
+import calendar
 import warnings
 from pathlib import Path
 from typing import Optional
@@ -59,11 +59,11 @@ def _pct_fmt(already_percent: bool = False):
 
 def _read(path: Path) -> Optional[pd.DataFrame]:
     if not path.exists():
-        print(f"   [bỏ qua] Không thấy {path.name}")
+        print(f"[bỏ qua] Không thấy {path.name}")
         return None
     df = pd.read_csv(path)
     if df.empty:
-        print(f"   [bỏ qua] {path.name} rỗng")
+        print(f"[bỏ qua] {path.name} rỗng")
         return None
     return df
 
@@ -85,10 +85,6 @@ def _label_bars(ax, bars, fmt="{:,.0f}", fontsize=8):
                         ha="center", va="bottom", fontsize=fontsize,
                         xytext=(0, 2), textcoords="offset points")
 
-
-def _short(text, n=22) -> str:
-    text = "" if pd.isna(text) else str(text)
-    return text if len(text) <= n else text[: n - 1]
 
 ### KPI 1 
 def plot_kpi_1(in_dir: Path, out_dir: Path, config: dict) -> list:
@@ -145,19 +141,106 @@ def plot_kpi_1(in_dir: Path, out_dir: Path, config: dict) -> list:
         if no_change:
             ax.set_yticks([0])
             ax.text(0.5, 0.5, "Không có listing mới / biến mất\n(mẫu cố định)", transform=ax.transAxes,
-                    ha="center", va="center", fontsize=10, color=C_GREY)
+                     ha="center", va="center", fontsize=10, color=C_GREY)
         ax.set_title("Listing mới / biến mất so với snapshot trước")
         ax.set_ylabel("Số listing")
         ax.legend(frameon=False, loc="upper right")
 
-    fig.suptitle(f"KPI 1 - Tăng trưởng số listing ({config.get('city', '')})",
-                 fontweight="bold", y=1.02)
-    fig.text(0.5, -0.04, "Ghi chú: mới/biến mất chỉ tính trong tập listing đầu vào; " "nếu đó là mẫu thì không phản ánh toàn thị trường.", ha="center", fontsize=8, color=C_GREY)
+    fig.suptitle(f"KPI 1 - Tăng trưởng số listing ({config.get('city', '')})", fontweight="bold", y=1.02)
+    fig.text(0.5, -0.04, "Ghi chú: mới/biến mất chỉ tính trong tập listing đầu vào; " "nếu đó là mẫu thì không phản ánh toàn thị trường.", 
+             ha="center", fontsize=8, color=C_GREY)
     fig.tight_layout()
     return [_save(fig, out_dir, "kpi1_listing_growth.png")]
 
+### KPI 2
+def plot_kpi_2(in_dir: Path, out_dir: Path, config: dict) -> list:
+    daily = _read(in_dir / "kpi_2_daily.csv")
+    monthly = _read(in_dir / "kpi_2_monthly.csv")
+    saved = []
+    cur = config.get("currency", "ZAR")
+    sym = "R" if cur == "ZAR" else cur
+
+    # 1. Doanh thu & tỷ lệ lấp đầy theo ngày
+    if daily is not None:
+        daily["date"] = pd.to_datetime(daily["date"], errors="coerce")
+        daily = daily.dropna(subset=["date"]).sort_values("date")
+        daily["rev_ma7"] = daily["est_revenue"].rolling(7, min_periods=1).mean()
+        daily["occ_ma7"] = daily["occupancy_rate"].rolling(7, min_periods=1).mean()
+
+        fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(12, 7), sharex=True, gridspec_kw={"height_ratios": [3, 2]})
+        ax1.plot(daily["date"], daily["est_revenue"], color=C_MAIN, alpha=0.25, lw=0.8, label="Theo ngày")
+        ax1.plot(daily["date"], daily["rev_ma7"], color=C_MAIN, lw=2, label="Trung bình 7 ngày")
+        ax1.yaxis.set_major_formatter(_currency_fmt(sym))
+        ax1.set_ylabel(f"Doanh thu ước tính ({cur})")
+        ax1.set_title("Doanh thu ước tính toàn thị trường theo ngày")
+
+        ax2.plot(daily["date"], daily["occ_ma7"], color=C_ACCENT, lw=2)
+        ax2.yaxis.set_major_formatter(_pct_fmt())
+        ax2.set_ylabel("Tỷ lệ đêm bị đặt")
+        ax2.set_title("Tỷ lệ lấp đầy (tb 7 ngày)")
+        ax2.set_ylim(0, 1)
+
+        # vạch đánh dấu các mốc snapshot 
+        snaps = _read_snapshot_dates(in_dir)
+        for i, s in enumerate(snaps):
+            ax1.axvline(s, color=C_GREY, ls="--", lw=0.8, alpha=0.7, label="Mốc snapshot" if i == 0 else None)
+            ax2.axvline(s, color=C_GREY, ls="--", lw=0.8, alpha=0.7)
+        ax1.set_ylim(top=ax1.get_ylim()[1] * 1.12)
+        ax1.legend(frameon=False, loc="upper center", ncol=3)
+        ax2.xaxis.set_major_formatter(mdates.DateFormatter("%m/%Y"))
+        fig.suptitle(f"KPI 2 - Nguồn thu thị trường theo ngày ({config.get('city', '')})", fontweight="bold", y=0.995)
+        fig.text(0.5, -0.01, "Lưu ý: calendar không phân biệt đã đặt và chủ chặn lịch -> đây là cận trên của doanh thu thật.",
+                 ha="center", fontsize=8, color=C_GREY)
+        fig.tight_layout()
+        saved.append(_save(fig, out_dir, "kpi2_revenue_daily.png"))
+
+    # 2. Doanh thu theo tháng (đánh dấu tháng chưa đủ ngày)
+    if monthly is not None:
+        monthly = monthly.sort_values("month").copy()
+        monthly["days_in_month"] = monthly["month"].map(lambda m: calendar.monthrange(int(str(m)[:4]), int(str(m)[5:7]))[1])
+        monthly["partial"] = monthly["n_days"] < monthly["days_in_month"]
+
+        fig, ax = plt.subplots(figsize=(12, 4.8))
+        colors = [C_GREY if p else C_MAIN for p in monthly["partial"]]
+        bars = ax.bar(monthly["month"], monthly["est_revenue"], color=colors)
+        for b, p in zip(bars, monthly["partial"]):
+            if p:
+                b.set_hatch("//")
+                b.set_edgecolor("white")
+        ax.yaxis.set_major_formatter(_currency_fmt(sym))
+        ax.set_ylabel(f"Doanh thu ước tính ({cur})")
+        ax.tick_params(axis="x", rotation=60)
+        ax.set_title(f"KPI 2 - Doanh thu ước tính theo tháng ({config.get('city', '')})")
+
+        ax2 = ax.twinx()
+        # tháng thiếu ngày -> NaN để đường bị ngắt (lấp đầy của 2-3 ngày dễ vọt/tụt bất thường)
+        occ = monthly["avg_occupancy"].where(~monthly["partial"])
+        ax2.plot(monthly["month"], occ, color=C_ACCENT, marker="o", lw=2)
+        ax2.yaxis.set_major_formatter(_pct_fmt())
+        ax2.set_ylim(0, 1)
+        ax2.set_ylabel("Lấp đầy trung bình", color=C_ACCENT)
+        ax2.grid(False)
+        ax2.spines["right"].set_visible(True)
+
+        if monthly["partial"].any():
+            ax.set_ylim(top=ax.get_ylim()[1] * 1.1)  # chừa chỗ cho chú thích
+            ax.text(0.99, 0.97, "Cột xám gạch chéo = tháng chưa đủ dữ liệu ngày",
+                    transform=ax.transAxes, ha="right", va="top", fontsize=8, color=C_GREY)
+        fig.tight_layout()
+        saved.append(_save(fig, out_dir, "kpi2_revenue_monthly.png"))
+    return saved
+
+
+def _read_snapshot_dates(in_dir: Path) -> list:
+    p = in_dir / "kpi_1.csv"
+    if not p.exists():
+        return []
+    d = pd.read_csv(p)
+    col = "snapshot" if "snapshot" in d.columns else "last_scraped"
+    return list(pd.to_datetime(d[col], errors="coerce").dropna())
+
 ### thêm kpi ds
-PLOTTERS = [plot_kpi_1]
+PLOTTERS = [plot_kpi_1, plot_kpi_2]
 
 def main(config: dict) -> list:
     in_dir = Path(config["data_processed"])
