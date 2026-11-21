@@ -17,7 +17,7 @@ REVIEW_COLS = ["listing_id", "date", "qa_valid"]
         # first_review, last_review, last_scraped (datetime); 
         # các cột đếm (Int64); chuỗi rỗng -> None;
         # snapshot_date (datetime)
-# calendar: date (datetime), available (bool), minimum_nights (int64), snapshot_date (str)
+# calendar: date (datetime), available (bool), minimum_nights (int64), snapshot_date (datetime)
 # review: date (datetime)
 # mọi bảng: luôn có qa_valid (bool), qa_flags (str)
 
@@ -64,9 +64,7 @@ def _safe_pct(new, old):
     return np.nan if (old is None or pd.isna(old) or old == 0) else (new - old) / old * 100
 
 
-def impute_missing_prices(
-    df_listings: pd.DataFrame, df_reviews: Optional[pd.DataFrame] = None
-) -> pd.DataFrame:
+def impute_missing_prices(df_listings: pd.DataFrame, df_reviews: Optional[pd.DataFrame] = None) -> pd.DataFrame:
     """
     Fill giá thiếu qua chuỗi snapshot thời gian.
     Quy tắc:
@@ -90,10 +88,7 @@ def impute_missing_prices(
 
     # 1. first/last review từ bảng reviews
     if df_reviews is not None and not df_reviews.empty:
-        rev_bounds = (
-            df_reviews.groupby("listing_id")["date"]
-            .agg(rev_min="min", rev_max="max")
-        )
+        rev_bounds = (df_reviews.groupby("listing_id")["date"].agg(rev_min="min", rev_max="max"))
         df = df.merge(rev_bounds, left_on="id", right_index=True, how="left") #right_index=True, không tạo cột phụ
         df["first_review"] = df["first_review"].fillna(df["rev_min"])
         df["last_review"] = df["rev_max"]
@@ -146,9 +141,7 @@ def impute_missing_prices(
     return df
 
 
-def load_listings_imputed(
-    config: dict, reviews_by_snap: Optional[dict] = None
-) -> dict:
+def load_listings_imputed(config: dict, reviews_by_snap: Optional[dict] = None) -> dict:
     """Đọc toàn bộ snapshot listing, nội suy giá thiếu rồi tách lại thành {snapshot: df}."""
     raw_listings = load_all(config, "listing", keep_missing_price=True)
     frames = []
@@ -158,11 +151,7 @@ def load_listings_imputed(
         frames.append(tmp)
 
     all_listings = pd.concat(frames, ignore_index=True)
-    all_reviews = (
-        pd.concat(reviews_by_snap.values(), ignore_index=True)
-        if reviews_by_snap
-        else None
-    )
+    all_reviews = (pd.concat(reviews_by_snap.values(), ignore_index=True) if reviews_by_snap else None)
     imputed = impute_missing_prices(all_listings, all_reviews)
 
     return {
@@ -241,11 +230,8 @@ def compute_kpi_2(calendars: dict, listings: dict, params: Optional[dict] = None
     _need(cal, ["listing_id", "date", "available", "minimum_nights", "snapshot_date"], "kpi_2")
     cal = (cal.sort_values("snapshot_date").drop_duplicates(["listing_id", "date"], keep="last"))
 
-    price = pd.concat(
-        [df[["id", "snapshot_date", "price"]].rename(columns={"id": "listing_id"})
-         for df in listings.values()], ignore_index=True)
-    # snapshot_date của calendar là chuỗi (qa.py), còn của listings (sau impute_missing_prices) là datetime
-    # -> ép về datetime để merge khớp kiểu
+    price = pd.concat([df[["id", "snapshot_date", "price"]].rename(columns={"id": "listing_id"}) for df in listings.values()], ignore_index=True)
+    # snapshot_date của calendar, listings (sau impute_missing_prices) là datetime(sau qa) nên merge đc
     cal = cal.merge(price, on=["listing_id", "snapshot_date"], how="left")
 
     cal["is_unrealistic"] = cal["minimum_nights"].fillna(0) > max_min_nights
@@ -277,15 +263,13 @@ def compute_kpi_2(calendars: dict, listings: dict, params: Optional[dict] = None
 ### KPI 3 - Mức tập trung chủ nhà đa sở hữu
 def compute_kpi_3(listings: dict, params: Optional[dict] = None) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Trả về (summary theo snapshot, top_hosts theo snapshot).
-
     Host 'đa sở hữu' = calculated_host_listings_count >= multi_host_threshold.
     HHI = tổng bình phương thị phần doanh thu của host (thang 0-10.000).
     """
     params = params or {}
     thr = params.get("multi_host_threshold", 3)
     top_n = params.get("top_n_hosts", 10)
-    need = ["id", "host_id", "calculated_host_listings_count",
-            "estimated_revenue_l365d", "host_is_superhost", "license"]
+    need = ["id", "host_id", "calculated_host_listings_count", "estimated_revenue_l365d", "host_is_superhost", "license"]
 
     summaries, tops = [], []
     for snap in sorted(listings):
@@ -299,8 +283,7 @@ def compute_kpi_3(listings: dict, params: Optional[dict] = None) -> tuple[pd.Dat
         total_rev = df["revenue"].sum()
 
         host = (df.groupby("host_id")
-                .agg(host_name=("host_name", "first") if "host_name" in df.columns
-                     else ("host_id", "first"),
+                .agg(host_name=("host_name", "first") if "host_name" in df.columns else ("host_id", "first"),
                      n_listings_city=("n_host_listings", "max"),
                      n_listings_in_data=("id", "nunique"),
                      revenue=("revenue", "sum"),
@@ -315,8 +298,7 @@ def compute_kpi_3(listings: dict, params: Optional[dict] = None) -> tuple[pd.Dat
             "n_hosts": len(host),
             "multi_host_threshold": thr,
             "share_listings_multi_host": df["is_multi"].mean(),
-            "share_revenue_multi_host": df.loc[df["is_multi"], "revenue"].sum() / total_rev
-            if total_rev else np.nan,
+            "share_revenue_multi_host": df.loc[df["is_multi"], "revenue"].sum() / total_rev if total_rev else np.nan,
             # min_count=1: nếu mọi thị phần là NaN (total_rev == 0) thì trả NaN, không phải 0.0
             f"top{top_n}_host_revenue_share": host["revenue_share"].head(top_n).sum(min_count=1),
             "hhi_revenue": float((host["revenue_share"] ** 2).sum(min_count=1) * 10_000),
@@ -326,6 +308,121 @@ def compute_kpi_3(listings: dict, params: Optional[dict] = None) -> tuple[pd.Dat
         tops.append(host.head(top_n).assign(snapshot=snap, rank=range(1, min(top_n, len(host)) + 1)))
 
     return pd.DataFrame(summaries), pd.concat(tops, ignore_index=True)
+
+### KPI 4 - Tổng doanh thu ước tính theo khu vực
+def _mode_or_nan(s: pd.Series):
+    """Giá trị xuất hiện nhiều nhất (NaN nếu cả cột rỗng)."""
+    m = s.dropna().mode()
+    return m.iat[0] if not m.empty else np.nan
+
+
+def _aggregate_region(df: pd.DataFrame, key: str, snap: str, scraped: pd.Timestamp) -> pd.DataFrame:
+    """Gom một snapshot theo cột key (không còn nan)
+    n_listings       : số listing duy nhất trong khu vực
+    n_with_revenue   : số listing có doanh thu (revenue khác nan)
+    revenue_total    : tổng doanh thu ước tính 365 ngày (nan nếu không listing nào có doanh thu)
+    revenue_mean/median : TB / trung vị doanh thu trên các listing có doanh thu
+    revenue_share    : thị phần trong tổng doanh thu cả thành phố
+    listing_share    : thị phần số listing (so với revenue_share để thấy khu vực hiệu quả hơn mức trung bình)
+    revenue_coverage : n_with_revenue / n_listings (độ tin cậy của revenue_total)
+    revenue_rank     : hạng theo revenue_total (1 = cao nhất)
+    """
+    out = (df.groupby(key)
+           .agg(n_listings=("id", "nunique"),
+                n_with_revenue=("revenue", "count"),
+                revenue_total=("revenue", lambda s: s.sum(min_count=1)),
+                revenue_mean=("revenue", "mean"),
+                revenue_median=("revenue", "median"),
+                latitude=("latitude", "mean"),
+                longitude=("longitude", "mean"))
+           .reset_index()
+           .rename(columns={key: "region"}))
+    total = out["revenue_total"].sum(min_count=1)
+    out["revenue_share"] = (out["revenue_total"] / total) if (pd.notna(total) and total) else np.nan
+    out["listing_share"] = out["n_listings"] / out["n_listings"].sum()
+    out["revenue_coverage"] = out["n_with_revenue"] / out["n_listings"]
+    out["revenue_rank"] = out["revenue_total"].rank(ascending=False, method="min")
+    out.insert(0, "snapshot", snap)
+    out.insert(1, "last_scraped", scraped.date())
+    return out
+
+
+def _add_revenue_growth(tbl: pd.DataFrame, key: str) -> pd.DataFrame:
+    """% thay đổi revenue_total so với snapshot liền trước có mặt của cùng khu vực."""
+    tbl = tbl.sort_values([key, "snapshot"]).reset_index(drop=True)
+    prev = tbl.groupby(key)["revenue_total"].shift(1)
+    tbl["revenue_growth_pct"] = np.where(prev > 0, (tbl["revenue_total"] - prev) / prev * 100, np.nan)
+    return tbl.sort_values(["snapshot", "revenue_rank", key]).reset_index(drop=True)
+
+
+def compute_kpi_4(listings: dict, neighbourhoods: Optional[pd.DataFrame] = None, params: Optional[dict] = None) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """Return (by_neighbourhood, by_area, points).
+    - by_neighbourhood : theo neighbourhood_cleansed (cột chính theo city.yaml)
+    - by_area          : theo analysis_area (A01-A08)
+    - points           : toạ độ + doanh thu từng listing để vẽ bản đồ
+
+    Lưu ý khi đọc kết quả:
+    * estimated_revenue_l365d là doanh thu 365 ngày gần nhất tại mỗi snapshot -> không cộng dồn giữa các snapshot.
+    * Listing thiếu doanh thu (kể cả sau khi bù price * occupancy) k bị tính là 0: bỏ qua khỏi tổng/TB và được phản ánh ở n_with_revenue / revenue_coverage.
+    * neighbourhood_group_cleansed trong listing có thể rỗng -> tra thêm từ bảng `neighbourhoods`.
+    """
+    params = params or {}
+    unknown = params.get("unknown_label", "Không xác định")
+    need = ["id", "last_scraped", "estimated_revenue_l365d", "neighbourhood_cleansed", "analysis_area", "latitude", "longitude"]
+
+    nb_group = {}
+    if neighbourhoods is not None and {"neighbourhood", "neighbourhood_group"}.issubset(neighbourhoods.columns):
+        nb_group = dict(zip(neighbourhoods["neighbourhood"], neighbourhoods["neighbourhood_group"]))
+
+    nb_parts, area_parts, point_parts = [], [], []
+    for snap in sorted(listings):
+        df = listings[snap].copy()
+        _need(df, need, "kpi_4")
+
+        scraped = df["last_scraped"].max()
+        if pd.isna(scraped):
+            scraped = pd.Timestamp(snap)
+
+        # qa.py đã ép số cho doanh thu/toạ độ;chuỗi rỗng ->None -> chỉ cần điền nhãn thiếu
+        rev = df["estimated_revenue_l365d"]
+        df["revenue"] = rev.where(rev >= 0)                      # doanh thu âm là vô lý -> NaN
+        df["neighbourhood"] = df["neighbourhood_cleansed"].fillna(unknown)
+        df["area"] = df["analysis_area"].fillna(unknown)
+        grp = (df["neighbourhood_group_cleansed"] if "neighbourhood_group_cleansed" in df.columns
+               else pd.Series(np.nan, index=df.index, dtype=object))
+        df["group"] = grp.fillna(df["neighbourhood"].map(nb_group)).fillna(unknown)
+
+        nb = _aggregate_region(df, "neighbourhood", snap, scraped)
+        meta = (df.groupby("neighbourhood")
+                .agg(neighbourhood_group=("group", _mode_or_nan), analysis_area=("area", _mode_or_nan))
+                .reset_index().rename(columns={"neighbourhood": "region"}))
+        nb = nb.merge(meta, on="region", how="left").rename(columns={"region": "neighbourhood"})
+        nb_parts.append(nb)
+
+        area = _aggregate_region(df, "area", snap, scraped).rename(columns={"region": "analysis_area"})
+        area["n_neighbourhoods"] = area["analysis_area"].map(df.groupby("area")["neighbourhood"].nunique())
+        area_parts.append(area)
+
+        point_parts.append(
+            df[["id", "latitude", "longitude", "revenue", "neighbourhood", "area"]]
+            .rename(columns={"revenue": "estimated_revenue_l365d", "area": "analysis_area"})
+            .assign(snapshot=snap))
+
+    by_nb = _add_revenue_growth(pd.concat(nb_parts, ignore_index=True), "neighbourhood")
+    by_area = _add_revenue_growth(pd.concat(area_parts, ignore_index=True), "analysis_area")
+    points = pd.concat(point_parts, ignore_index=True)
+    return by_nb, by_area, points
+
+
+def _load_neighbourhoods(config: dict) -> Optional[pd.DataFrame]:
+    """Đọc gold/<snapshot>/neighbourhoods.parquet để tra neighbourhood_group."""
+    for snap in config.get("snapshots", []):
+        try:
+            return load_table(config, snap, "neighbourhoods")
+        except FileNotFoundError:
+            continue
+    warnings.warn("kpi_4: không thấy neighbourhoods.parquet, bỏ qua tra neighbourhood_group")
+    return None
 
 def _kpi_params(config: dict, key: str) -> dict:
     """Lấy dict tham số của từng KPI từ config."""
@@ -337,15 +434,17 @@ def main(config: dict) -> dict[str, pd.DataFrame]:
     out_dir = Path(config["data_processed"])
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    print("1. Đọc dữ liệu reviews, listings (có nội suy giá) và calendars...")
-    reviews = load_all(config, "review")
+    print("1. Đọc dữ liệu reviews, listings (có nội suy giá) và calendars")
+    reviews = load_all(config, "review", columns=REVIEW_COLS)
     listings = load_listings_imputed(config, reviews)
     calendars = load_all(config, "calendar", columns=CALENDAR_COLS)
+    neighbourhoods = _load_neighbourhoods(config)
 
-    print("2. Tính toán KPI 1, KPI 2, KPI 3...")
+    print("2. Tính toán KPI")
     kpi_1 = compute_kpi_1(listings, _kpi_params(config, "kpi_1"))
     kpi_2_daily, kpi_2_monthly = compute_kpi_2(calendars, listings, _kpi_params(config, "kpi_2"))
     kpi_3_summary, kpi_3_top_hosts = compute_kpi_3(listings, _kpi_params(config, "kpi_3"))
+    kpi_4_nb, kpi_4_area, kpi_4_points = compute_kpi_4(listings, neighbourhoods, _kpi_params(config, "kpi_4"))
 
     outputs = {
         "kpi_1.csv": kpi_1,
@@ -353,9 +452,12 @@ def main(config: dict) -> dict[str, pd.DataFrame]:
         "kpi_2_monthly.csv": kpi_2_monthly,
         "kpi_3_summary.csv": kpi_3_summary,
         "kpi_3_top_hosts.csv": kpi_3_top_hosts,
+        "kpi_4_by_neighbourhood.csv": kpi_4_nb,
+        "kpi_4_by_area.csv": kpi_4_area,
+        "kpi_4_points.csv": kpi_4_points,
     }
 
-    print(f"3. Xuất file CSV vào {out_dir}...")
+    print(f"3. Xuất file CSV vào {out_dir}")
     for filename, df in outputs.items():
         path = out_dir / filename
         df.to_csv(path, index=False, encoding="utf-8-sig")
