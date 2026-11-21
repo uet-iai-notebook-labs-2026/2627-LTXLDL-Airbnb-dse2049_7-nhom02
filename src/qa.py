@@ -620,13 +620,15 @@ def export_qa_report(config: dict, qa_rules: dict):
     print(f"-> Đã xuất báo cáo QA: {report_path}")
     return report_df
 
-if __name__ == '__main__':
-    config_path = "configs/city.yaml"
-    with open(config_path, 'r', encoding='utf-8') as file:
-        config = yaml.safe_load(file)
+def main(config):
     qa_rules = config.get("qa", {}).get("rules", {})
     load_silver_file(config)
     # kiem_tra_guide(config)
     cleaning_data(config)
     export_qa_report(config, qa_rules)
 
+if __name__ == '__main__':
+    config_path = "configs/city.yaml"
+    with open(config_path, 'r', encoding='utf-8') as file:
+        config = yaml.safe_load(file)
+    main(config)
