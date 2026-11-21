@@ -9,30 +9,39 @@ CALENDAR_COLS = [
     "snapshot_date", "qa_valid",
 ]
 
+REVIEW_COLS = ["listing_id", "date", "qa_valid"]
 
-def load_table(config: dict, snapshot: str, name: str, columns=None, keep_missing_price: bool = False,
-) -> pd.DataFrame:
-    """Đọc gold/<snapshot>/<name>.parquet và lọc QA."""
+# sau qa.py:
+# listing: price, estimated_revenue_l365d, latitude, longitude (float); 
+        # has_availability, host_is_superhost (bool);
+        # first_review, last_review, last_scraped (datetime); 
+        # các cột đếm (Int64); chuỗi rỗng -> None;
+        # snapshot_date (datetime)
+# calendar: date (datetime), available (bool), minimum_nights (int64), snapshot_date (str)
+# review: date (datetime)
+# mọi bảng: luôn có qa_valid (bool), qa_flags (str)
+
+def load_table(config: dict, snapshot: str, name: str, columns=None) -> pd.DataFrame:
+    """Đọc gold/<snapshot>/<name>.parquet"""
     path = Path(config["data_processed"]) / "gold" / snapshot / f"{name}.parquet"
     if not path.exists():
         raise FileNotFoundError(f"Thiếu {path}. Hãy chạy bước QA  trước.")
-    df = pd.read_parquet(path, columns=columns)
-    if "qa_valid" in df.columns:
-        valid = df["qa_valid"].fillna(False).astype(bool)
-        if keep_missing_price and "qa_flags" in df.columns:
-            only_missing_price = df["qa_flags"].fillna("").astype(str).str.strip().eq("MISSING_PRICE")
-            df = df[valid | only_missing_price]
-        else:
-            df = df[valid]
-    return df
+    return pd.read_parquet(path, columns=columns)
 
+def filter_valid(df: pd.DataFrame, keep_missing_price: bool = False) -> pd.DataFrame:
+    """Lọc theo cờ QA: giữ dòng qa_valid == True.
+    keep_missing_price=True: giữ thêm dòng chỉ bị cờ MISSING_PRICE (để còn bù được giá thiếu)."""
+    keep = df["qa_valid"].fillna(False).astype(bool)
+    if keep_missing_price:
+        keep |= df["qa_flags"].fillna("").astype(str).str.strip().eq("MISSING_PRICE")
+    return df[keep]
 
 def load_all(
     config: dict, table: str, columns=None, keep_missing_price: bool = False
 ) -> dict:
-    """Trả về {snapshot: DataFrame} cho tất cả snapshot trong config."""
+    """Trả về {snapshot: DataFrame đã lọc QA} cho tất cả snapshot trong config."""
     return {
-        s: load_table(config, s, table, columns, keep_missing_price=keep_missing_price)
+        s: filter_valid(load_table(config, s, table, columns), keep_missing_price)
         for s in config["snapshots"]
     }
 
@@ -44,25 +53,9 @@ def _need(df: pd.DataFrame, cols: list, kpi: str) -> None:
         raise KeyError(f"{kpi}: thiếu cột {missing}")
 
 
-def _as_bool(s: pd.Series) -> pd.Series:
-    """Chuẩn hoá cột t/f hoặc True/False về bool (NaN -> False)."""
-    if s.dtype == bool:
-        return s
-    return s.astype(str).str.lower().isin(["t", "true", "1"])
-
-def _to_num(df: pd.DataFrame, col: str, kpi: str) -> pd.Series:
-    """Ép về số; giá trị không ép được -> NaN nhưng CÓ CẢNH BÁO (tránh mất dữ liệu âm thầm)."""
-    raw = df[col]
-    out = pd.to_numeric(raw, errors="coerce")
-    has_value = raw.notna() & raw.astype(str).str.strip().ne("")
-    n_bad = int((out.isna() & has_value).sum())
-    if n_bad:
-        warnings.warn(f"{kpi}: {n_bad} giá trị của '{col}' không ép được sang số (đã thành NaN)")
-    return out
-
-
 def _has_text(s: pd.Series) -> pd.Series:
-    """True nếu ô có nội dung thật: NaN, '', '  ', 'nan', 'None', 'null' đều tính là không có."""
+    """True nếu ô có nội dung thật: NaN, '', '  ', 'nan', 'None', 'null' đều tính là không có.
+    (Dùng cho cột qa.py chưa làm sạch, ví dụ license.)"""
     t = s.fillna("").astype(str).str.strip().str.lower()
     return ~t.isin(["", "nan", "none", "null"])
 
@@ -95,29 +88,16 @@ def impute_missing_prices(
     """
     df = df_listings.copy()
 
-    # 1. Đảm bảo cột tồn tại và chuyển kiểu dữ liệu thời gian
-    if "snapshot_date" not in df.columns and "last_scraped" in df.columns:
-        df["snapshot_date"] = df["last_scraped"]
-    if "last_review" not in df.columns:
-        df["last_review"] = pd.NaT
-
-    df["snapshot_date"] = pd.to_datetime(df["snapshot_date"], errors="coerce")
-    df["first_review"] = pd.to_datetime(df["first_review"], errors="coerce")
-    df["last_review"] = pd.to_datetime(df["last_review"], errors="coerce")
-    df["price"] = pd.to_numeric(df["price"], errors="coerce")
-
-    # first/last review từ bảng reviews
+    # 1. first/last review từ bảng reviews
     if df_reviews is not None and not df_reviews.empty:
-        df_rev = df_reviews.copy()
-        df_rev["date"] = pd.to_datetime(df_rev["date"], errors="coerce")
         rev_bounds = (
-            df_rev.groupby("listing_id")["date"]
+            df_reviews.groupby("listing_id")["date"]
             .agg(rev_min="min", rev_max="max")
         )
         df = df.merge(rev_bounds, left_on="id", right_index=True, how="left") #right_index=True, không tạo cột phụ
         df["first_review"] = df["first_review"].fillna(df["rev_min"])
-        df["last_review"] = df["last_review"].fillna(df["rev_max"])
-        df = df.drop(columns=["rev_min", "rev_max", "listing_id"], errors="ignore")
+        df["last_review"] = df["rev_max"]
+        df = df.drop(columns=["rev_min", "rev_max"])
 
     # 2. Sắp xếp chuỗi thời gian tăng dần
     df = df.sort_values(by=["id", "snapshot_date"]).reset_index(drop=True)
@@ -129,9 +109,9 @@ def impute_missing_prices(
         & (df["snapshot_date"] >= df["first_review"])
         & (df["snapshot_date"] <= df["last_review"])
     )
-    cond_available = _as_bool(df["has_availability"])
-    n_l30d = pd.to_numeric(df["number_of_reviews_l30d"], errors="coerce").fillna(0)
-    n_ltm = pd.to_numeric(df["number_of_reviews_ltm"], errors="coerce").fillna(0)
+    cond_available = df["has_availability"]
+    n_l30d = df["number_of_reviews_l30d"].fillna(0)
+    n_ltm = df["number_of_reviews_ltm"].fillna(0)
     cond_recent_traffic = (n_l30d > 0) | (n_ltm > 0)
     # phải đang mở & có bằng chứng hoạt động (nếu chỉ cần has_availability thì gần như listing nào cũng active)
     is_active = cond_available & (cond_in_review_range | cond_recent_traffic)
@@ -160,9 +140,8 @@ def impute_missing_prices(
 
     # 7. Bù estimated_revenue_l365d bị thiếu bằng price * estimated_occupancy_l365d
     if {"estimated_revenue_l365d", "estimated_occupancy_l365d"}.issubset(df.columns):
-        rev = pd.to_numeric(df["estimated_revenue_l365d"], errors="coerce")
-        occ = pd.to_numeric(df["estimated_occupancy_l365d"], errors="coerce")
-        df["estimated_revenue_l365d"] = rev.fillna(df["price"] * occ)
+        occ = df["estimated_occupancy_l365d"].astype("float64")   # Int64 -> float64 để phép nhân giữ kiểu float
+        df["estimated_revenue_l365d"] = df["estimated_revenue_l365d"].fillna(df["price"] * occ)
 
     return df
 
@@ -194,10 +173,9 @@ def load_listings_imputed(
 ### KPI 1 - Tốc độ tăng trưởng số listing
 def _active_mask(df: pd.DataFrame) -> pd.Series:
     """Listing đang hoạt động: còn mở lịch & (còn ngày trống | có review 12 tháng gần đây)."""
-    has_av = _as_bool(df["has_availability"])
     avail = df["availability_365"].fillna(0) > 0
     recent = df["number_of_reviews_ltm"].fillna(0) > 0
-    return has_av & (avail | recent)
+    return df["has_availability"] & (avail | recent)
 
 
 def compute_kpi_1(listings: dict, params: Optional[dict] = None) -> pd.DataFrame:
@@ -217,7 +195,7 @@ def compute_kpi_1(listings: dict, params: Optional[dict] = None) -> pd.DataFrame
         _need(df, need, "kpi_1")
 
         ids = set(df["id"].dropna())
-        scraped = pd.to_datetime(df["last_scraped"], errors="coerce").max()
+        scraped = df["last_scraped"].max()
         if pd.isna(scraped):                      # dự phòng nếu cột ngày hỏng
             scraped = pd.Timestamp(snap)
         n_active = int(_active_mask(df).sum())
@@ -266,14 +244,12 @@ def compute_kpi_2(calendars: dict, listings: dict, params: Optional[dict] = None
     price = pd.concat(
         [df[["id", "snapshot_date", "price"]].rename(columns={"id": "listing_id"})
          for df in listings.values()], ignore_index=True)
-    # qua impute_missing_prices, cột snapshot_date bị ép sang kiểu datetime64[ns]
-    # -> ép cal["snapshot_date"] sang datetime trước khi sort và merge
-    cal["snapshot_date"] = pd.to_datetime(cal["snapshot_date"], errors="coerce")
-    cal["date"] = pd.to_datetime(cal["date"], errors="coerce")
+    # snapshot_date của calendar là chuỗi (qa.py), còn của listings (sau impute_missing_prices) là datetime
+    # -> ép về datetime để merge khớp kiểu
     cal = cal.merge(price, on=["listing_id", "snapshot_date"], how="left")
 
     cal["is_unrealistic"] = cal["minimum_nights"].fillna(0) > max_min_nights
-    cal["is_booked"] = ~_as_bool(cal["available"]) & ~cal["is_unrealistic"]
+    cal["is_booked"] = ~cal["available"] & ~cal["is_unrealistic"]
     cal["revenue"] = np.where(cal["is_booked"], cal["price"], 0.0)
     cal["booked_no_price"] = cal["is_booked"] & cal["price"].isna()
 
@@ -316,11 +292,10 @@ def compute_kpi_3(listings: dict, params: Optional[dict] = None) -> tuple[pd.Dat
         df = listings[snap].copy()
         _need(df, need, "kpi_3")
 
-        df["n_host_listings"] = _to_num(df, "calculated_host_listings_count", "kpi_3").fillna(1)
+        df["n_host_listings"] = df["calculated_host_listings_count"].fillna(1)
         df["is_multi"] = df["n_host_listings"] >= thr
-        df["revenue"] = _to_num(df, "estimated_revenue_l365d", "kpi_3").fillna(0)
-        df["is_superhost"] = _as_bool(df["host_is_superhost"])   # chuẩn hoá trước groupby
-        df["has_license"] = _has_text(df["license"])
+        df["revenue"] = df["estimated_revenue_l365d"].fillna(0)
+        df["has_license"] = _has_text(df["license"])       # license chưa được qa.py làm sạch
         total_rev = df["revenue"].sum()
 
         host = (df.groupby("host_id")
@@ -329,7 +304,7 @@ def compute_kpi_3(listings: dict, params: Optional[dict] = None) -> tuple[pd.Dat
                      n_listings_city=("n_host_listings", "max"),
                      n_listings_in_data=("id", "nunique"),
                      revenue=("revenue", "sum"),
-                     is_superhost=("is_superhost", "max"))
+                     is_superhost=("host_is_superhost", "max"))
                 .reset_index()
                 .sort_values("revenue", ascending=False))
         host["revenue_share"] = host["revenue"] / total_rev if total_rev else np.nan
@@ -345,7 +320,7 @@ def compute_kpi_3(listings: dict, params: Optional[dict] = None) -> tuple[pd.Dat
             # min_count=1: nếu mọi thị phần là NaN (total_rev == 0) thì trả NaN, không phải 0.0
             f"top{top_n}_host_revenue_share": host["revenue_share"].head(top_n).sum(min_count=1),
             "hhi_revenue": float((host["revenue_share"] ** 2).sum(min_count=1) * 10_000),
-            "share_superhost_listings": df["is_superhost"].mean(),
+            "share_superhost_listings": df["host_is_superhost"].mean(),
             "share_with_license": df["has_license"].mean(),
         })
         tops.append(host.head(top_n).assign(snapshot=snap, rank=range(1, min(top_n, len(host)) + 1)))

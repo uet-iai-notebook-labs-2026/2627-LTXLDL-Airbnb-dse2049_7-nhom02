@@ -159,7 +159,7 @@ qa:
       impact_kpis: ["kpi_1", "kpi_2", "kpi_5"]
       table: "listings"
       date_columns:
-        listings: ["last_scraped", "first_review"]
+        listings: ["last_scraped", "first_review", "last_review"]
 
     R_MIS_01:
       name: "Missing Price / Revenue"

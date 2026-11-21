@@ -222,7 +222,7 @@ def clean_listing_df(df: pd.DataFrame, snapshot_date: str, name: str = 'listing'
 
     df['listing_id'] = pd.to_numeric(df['id'], errors='coerce').astype('Int64')
     df['id'] = df['listing_id']
-    df['snapshot_date'] = snapshot_date
+    df['snapshot_date'] = pd.to_datetime(snapshot_date)
 
     df['price'] = pd.to_numeric(
         df['price'].astype(str).str.replace(r'[^0-9.]', '', regex=True).str.strip(),
@@ -282,7 +282,7 @@ def clean_listing_df(df: pd.DataFrame, snapshot_date: str, name: str = 'listing'
         df[col] = df[col].astype(str).str.strip()
         df[col] = df[col].replace(['nan', 'None', ''], None)
 
-    date_cols = ['last_scraped', 'first_review']
+    date_cols = ['last_scraped', 'first_review', 'last_review']
     for col in date_cols:
         if col in df.columns:
             df[col] = pd.to_datetime(df[col], errors='coerce')
@@ -310,7 +310,7 @@ def clean_calendar_df(df: pd.DataFrame, snapshot_date: str, name: str = 'calenda
     df = df.copy()
     df['listing_id'] = pd.to_numeric(df['listing_id'], errors = 'coerce').astype('Int64')
     df['date'] = pd.to_datetime(df['date'], errors = 'coerce')
-    df['snapshot_date'] = snapshot_date
+    df['snapshot_date'] = pd.to_datetime(snapshot_date)
 
     df['available'] = (df['available'] == 't')
 
@@ -342,7 +342,7 @@ def clean_reviews_df(df: pd.DataFrame, snapshot_date: str, name: str) -> pd.Data
     df['id'] = pd.to_numeric(df['id'], errors='coerce').astype('Int64')
     df['listing_id'] = pd.to_numeric(df['listing_id'], errors='coerce').astype('Int64')
     df['review_id'] = df['id']
-    df['snapshot_date'] = snapshot_date
+    df['snapshot_date'] = pd.to_datetime(snapshot_date)
     df['date'] = pd.to_datetime(df['date'], errors='coerce')
     df['comments'] = df['comments'].astype(str).str.replace(r'<[^>]+>', ' ', regex=True) \
                                                 .str.replace('&amp;', '&', regex=False) \
@@ -468,7 +468,7 @@ def flag_listing(df:pd.DataFrame, raw_df: pd.DataFrame, qa_rules:dict, wards: se
     
     #kiểu ngày sai 
     r_typ02 = qa_rules.get("R_TYP_02", {})
-    date_cols = r_typ02.get("date_columns", {}).get("listings", ["last_scraped", "first_review"])
+    date_cols = r_typ02.get("date_columns", {}).get("listings", ["last_scraped", "first_review", "last_review"])
     invalid_date = (raw_df[date_cols].notna() & df[date_cols].isna()).any(axis=1)
     add_flag(df, invalid_date, r_typ02.get("flag", "INVALID_DATE_FORMAT"))
     
