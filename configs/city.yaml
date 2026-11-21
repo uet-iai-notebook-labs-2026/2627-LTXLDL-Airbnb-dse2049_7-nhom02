@@ -220,7 +220,118 @@ qa:
         - "Entire home/apt"
         - "Private room"
         
-llm: {}
+llm:
+
+  task:
+    name: Airbnb rental review classification
+    description: >
+      Classify Airbnb rental reviews using the predefined
+      labels below. Only assign labels supported by the
+      content of the review.
+
+  general_rules:
+    - Use only the labels defined in this file.
+    - Do not invent new labels or modify existing labels.
+    - Assign labels based on explicit or clearly implied
+      information in the review.
+    - Do not make assumptions based on information absent
+      from the review.
+    - A review may have multiple labels within a category
+      unless a specific group is marked as mutually exclusive.
+    - Categories do not need to have any assigned labels,
+      except for sentiment.
+    - Never confuse missing information with neutral sentiment.
+
+  labels:
+
+    sentiment:
+      required: true
+      selection: exactly_one
+      allowed_values:
+        - good
+        - bad
+        - neutral
+
+    assets_state:
+      equipment:
+        selection: zero_or_one
+        allowed_values:
+          - equipped
+          - inadequate
+
+      cleanliness:
+        selection: zero_or_one
+        allowed_values:
+          - clean
+          - dirty
+
+      other:
+        selection: multi_select
+        allowed_values:
+          - spacious
+          - comfy
+          - stylish
+          - modern
+          - in_construction
+
+    accuracy:
+      description:
+        selection: zero_or_one
+        allowed_values:
+          - as_described
+          - not_as_described
+
+      availability:
+        selection: zero_or_one
+        allowed_values:
+          - unavailable
+
+    checkin:
+      selection: multi_select
+      allowed_values:
+        - quick
+        - simple
+        - last_min_changes
+
+    communication:
+      welcome:
+        selection: zero_or_one
+        allowed_values:
+          - welcomed
+
+      responsiveness:
+        selection: zero_or_one
+        allowed_values:
+          - helpful
+          - unresponsive
+
+    location:
+      transport:
+        selection: zero_or_one
+        allowed_values:
+          - convenient
+          - need vehicle
+
+      scenery:
+        selection: zero_or_one
+        allowed_values:
+          - beautiful
+
+      noise_safety:
+        selection: zero_or_one
+        allowed_values:
+          - "quiet_&_safe"
+          - loud
+
+  output_rules:
+    - Return exactly one JSON object per review.
+    - Use null when an optional single-selection field
+      has no applicable label.
+    - Use an empty array when a multi-selection field
+      has no applicable labels.
+    - Always assign exactly one sentiment.
+    - Do not include explanations or additional fields
+      in the JSON output.
 
 kpi:
   kpi_1:
