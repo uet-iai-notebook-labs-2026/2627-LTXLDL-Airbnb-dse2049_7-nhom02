@@ -569,7 +569,7 @@ def _uniqueColumnName(candidate: str, occupied: set[str], generated: set[str]) -
 
 
 def _ensureJsonlLineBoundary(jsonlPath: Path) -> None:
-    """Zorg dat nieuwe JSONL-records op een nieuwe regel beginnen"""
+    """Đảm bảo mỗi bản ghi JSONL mới bắt đầu trên một dòng mới"""
     if not jsonlPath.is_file() or jsonlPath.stat().st_size == 0:
         return
     with jsonlPath.open("rb") as jsonlFile:
