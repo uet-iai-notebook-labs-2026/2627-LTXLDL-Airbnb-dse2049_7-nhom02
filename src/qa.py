@@ -377,7 +377,7 @@ def cleaning_data(config: dict, force_reload: bool = True) -> None:
     seen_keys = set()
     city_name = config.get('city', 'Unknown')
 
-    for snapshot in snapshots:
+    for snapshot in reversed(snapshots):
         print('='*50)
         print(f"Đang làm sạch dữ liệu snapshot: {snapshot}")
 
@@ -477,11 +477,13 @@ def flag_listing(df:pd.DataFrame, raw_df: pd.DataFrame, qa_rules:dict, wards: se
     missing_val = raw_df["price"].isna() | raw_df["estimated_revenue_l365d"].isna()
     add_flag(df, missing_val, r_mis01.get("flag", "MISSING_PRICE"))
     
-    #ngoại lai
+    #ngoại lai giá trên mỗi đầu khách
     r_out01 = qa_rules.get("R_OUT_01", {})
-    Q3 = df["price"].quantile(0.75)
-    IQR = Q3 - df["price"].quantile(0.25)
-    outlier = (df["price"] <= 0) | (df["price"] > Q3 + 1.5 * IQR)
+    price_per_guest = df["price"] / df["accommodates"]
+    q1 = price_per_guest.quantile(0.25)
+    q3 = price_per_guest.quantile(0.75)
+    iqr = q3 - q1
+    outlier = ((df["price"] <= 0) | (price_per_guest > q3 + 3 * iqr)).fillna(False)
     add_flag(df, outlier, r_out01.get("flag", "PRICE_OUTLIER"))
 
     #không khớp neighbourhood
@@ -589,23 +591,24 @@ def export_qa_report(config: dict, qa_rules: dict):
             for tbl_name in target_tables:
                 if tbl_name in tables:
                     df = tables[tbl_name]
-                    valid_df = df[df['qa_valid'] == True]
+                    valid_df = df[~df["qa_flags"].str.contains(flag_code, na=False)] if flagged_rows > 0 else df
                     total_rows = len(df)
                     
-                    flagged_rows = int(df['qa_flags'].str.contains(flag_code, na=False).sum())
-                    pct_flagged = round((flagged_rows / total_rows) * 100, 2) if total_rows > 0 else 0.0
+                    flagged_rows = df['qa_flags'].str.contains(flag_code, na=False).sum()
+                    clean_rows = total_rows - flagged_rows
+                    clean_rate = round((clean_rows / total_rows) * 100, 2)
 
                     kpi_id, metric_name, kpi_before, kpi_after = calc_kpi_impact(rule_id, df, valid_df, tbl_name)
-                    delta = round(kpi_after - kpi_before, 2) if isinstance(kpi_after, (int, float)) and isinstance(kpi_before, (int, float)) else 0.0
+                    delta = round(kpi_after - kpi_before, 2)
 
                     report_rows.append({
                         'snapshot': snapshot,
                         'rule_id': rule_id,
                         'flag_code': flag_code,
                         'table': tbl_name,
-                        'total_rows': total_rows,
-                        'rows_flagged': flagged_rows,
-                        'pct_flagged': f"{pct_flagged}%",
+                        'Số bản ghi lỗi (Trước)': flagged_rows,
+                        'Số bản ghi lỗi (Sau)': 0,
+                        'Tỷ lệ sạch': f"{clean_rate}%",
                         'impact_kpi': kpi_id,
                         'metric_name': metric_name,
                         'kpi_val_before': kpi_before,
