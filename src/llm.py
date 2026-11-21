@@ -15,6 +15,8 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict, ValidationError, create_model
 import yaml
 
+from dotenv import load_dotenv
+load_dotenv()
 
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
 SUPPORTED_SELECTIONS = {"exactly_one", "zero_or_one", "multi_select"}
@@ -702,3 +704,7 @@ def llmMain() -> Path:
     )
     outputDataFrame = readAndFlattenJsonl(stats["output_path"], mergedDataFrame, yamlConfig)
     return exportReviews(outputDataFrame)
+
+
+if __name__ == "__main__":
+    llmMain()
