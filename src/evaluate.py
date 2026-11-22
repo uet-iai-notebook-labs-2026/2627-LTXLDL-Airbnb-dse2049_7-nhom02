@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import pandas as pd
-from sklearn.metrics import accuracy_score, f1_score
+from sklearn.metrics import accuracy_score, f1_score, precision_score, recall_score, precision_score, recall_score
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -44,15 +44,13 @@ def load_handle_labels(path: Path = HANDLE_LABEL_PATH) -> pd.DataFrame:
     if not path.exists():
         raise FileNotFoundError(f"Không tìm thấy file nhãn tay: {path}")
 
-    df = pd.read_csv(path, encoding="utf-8-sig", dtype=str)
-    df["review_id"] = df["id"].astype(str).str.strip()
+    df = pd.read_csv(path, encoding="utf-8-sig")
+    raw_id = df["review_id"] if "review_id" in df.columns else df["id"]
+    df["review_id"] = pd.to_numeric(raw_id, errors="coerce").astype("Int64")
     df["sentiment"] = df["flags"].apply(extract_handle_sentiment)
 
-    df = df[df["sentiment"].isin(VALID_SENTIMENTS)].drop_duplicates("review_id").copy()
+    df = df[df["sentiment"].isin(VALID_SENTIMENTS)].dropna(subset=["review_id"]).drop_duplicates("review_id").copy()
     return df
-
-
-load_gold_labels = load_handle_labels
 
 
 # 2. Tải kết quả Baseline từ data/processed/baseline_labels.csv -> trả về cột sentiment
@@ -60,11 +58,12 @@ def load_baseline_predictions(path: Path = BASELINE_PATH) -> pd.DataFrame:
     if not path.exists():
         raise FileNotFoundError(f"Không tìm thấy file baseline: {path}")
 
-    df = pd.read_csv(path, dtype=str)
-    df["review_id"] = df.get("review_id", df.get("id")).astype(str).str.strip()
-    col = "sentiment" if "sentiment" in df.columns else "baseline_sentiment"
-    df["sentiment"] = df[col].str.strip().str.lower()
-    return df[["review_id", "sentiment"]].drop_duplicates("review_id").copy()
+    df = pd.read_csv(path)
+    raw_id = df["review_id"] if "review_id" in df.columns else df["id"]
+    df["review_id"] = pd.to_numeric(raw_id, errors="coerce").astype("Int64")
+    col = "baseline_sentiment" if "baseline_sentiment" in df.columns else "sentiment"
+    df["sentiment"] = df[col].astype(str).str.strip().str.lower()
+    return df[["review_id", "sentiment"]].dropna(subset=["review_id"]).drop_duplicates("review_id").copy()
 
 
 # 3. Tải kết quả LLM từ data/processed/llm_labels.csv -> trả về cột sentiment
@@ -72,23 +71,28 @@ def load_llm_predictions(path: Path = LLM_LABEL_PATH) -> pd.DataFrame | None:
     if not path.exists():
         return None
 
-    df_llm = pd.read_csv(path, dtype=str)
+    df_llm = pd.read_csv(path)
     if "sentiment" not in df_llm.columns:
         return None
 
-    df_llm["review_id"] = df_llm.get("review_id", df_llm.get("id")).astype(str).str.strip()
-    df_llm["sentiment"] = df_llm["sentiment"].str.strip().str.lower()
-    return df_llm[["review_id", "sentiment"]].drop_duplicates("review_id").copy()
+    raw_id = df_llm["review_id"] if "review_id" in df_llm.columns else df_llm["id"]
+    df_llm["review_id"] = pd.to_numeric(raw_id, errors="coerce").astype("Int64")
+    df_llm["sentiment"] = df_llm["sentiment"].astype(str).str.strip().str.lower()
+    return df_llm[["review_id", "sentiment"]].dropna(subset=["review_id"]).drop_duplicates("review_id").copy()
 
 
 # Tính Accuracy và F1
 def compute_metrics(y_true: pd.Series, y_pred: pd.Series, method_name: str) -> dict:
     labels = sorted(VALID_SENTIMENTS)
+    prec = precision_score(y_true, y_pred, labels=labels, average="macro", zero_division=0)
+    rec = recall_score(y_true, y_pred, labels=labels, average="macro", zero_division=0)
     acc = accuracy_score(y_true, y_pred)
     f1 = f1_score(y_true, y_pred, labels=labels, average="macro", zero_division=0)
 
     return {
         "method": method_name,
+        "precision": round(prec, 4),
+        "recall": round(rec, 4),
         "accuracy": round(acc, 4),
         "f1_score": round(f1, 4),
         "n_samples": len(y_true),
@@ -190,6 +194,8 @@ def evaluateMain() -> None:
     report_rows = [
         {
             "Phương pháp": "Baseline (Keyword Matching)",
+            "Precision": base_metrics["precision"] if base_metrics else None,
+            "Recall": base_metrics["recall"] if base_metrics else None,
             "Accuracy": base_metrics["accuracy"] if base_metrics else None,
             "F1-score": base_metrics["f1_score"] if base_metrics else None,
             "Số mẫu": base_metrics["n_samples"] if base_metrics else 0,
@@ -201,6 +207,8 @@ def evaluateMain() -> None:
         },
         {
             "Phương pháp": "LLM (Gemini)",
+            "Precision": llm_metrics["precision"] if llm_metrics else None,
+            "Recall": llm_metrics["recall"] if llm_metrics else None,
             "Accuracy": llm_metrics["accuracy"] if llm_metrics else None,
             "F1-score": llm_metrics["f1_score"] if llm_metrics else None,
             "Số mẫu": llm_metrics["n_samples"] if llm_metrics else 0,

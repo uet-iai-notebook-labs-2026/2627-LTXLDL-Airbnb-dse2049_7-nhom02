@@ -169,17 +169,11 @@ KEYWORDS: dict[str, list[str]] = {
     ],
 }
 
-# Nhóm nhãn nhiều lựa chọn (multi_select) — cùng nhóm không loại trừ nhau
+# Nhóm nhãn nhiều lựa chọn
 MULTI_SELECT_LABELS = {
     "assets_state_other": ["spacious", "comfy", "stylish", "modern", "in_construction"],
     "checkin": ["quick", "simple", "last_min_changes"],
 }
-
-
-# ---------------------------------------------------------------------------
-# Hàm hỗ trợ
-# ---------------------------------------------------------------------------
-
 def _match(text: str, label: str) -> bool:
     """Trả về True nếu text chứa ít nhất 1 từ khoá của nhãn label."""
     return any(re.search(pat, text, flags=re.IGNORECASE) for pat in KEYWORDS.get(label, []))
@@ -270,10 +264,6 @@ def classify_review(text: str) -> dict:
     return result
 
 
-# ---------------------------------------------------------------------------
-# Pipeline chính
-# ---------------------------------------------------------------------------
-
 def _project_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
@@ -348,7 +338,7 @@ def print_summary(df: pd.DataFrame) -> None:
 
 def save_results(df: pd.DataFrame) -> Path:
     """Xuất kết quả baseline ra CSV."""
-    out_path = _project_root() / "data" / "processed" / "baseline_labels.csv"
+    out_path = _project_root() / "data" / "processed" /"baseline_labels.csv"
     out_path.parent.mkdir(parents=True, exist_ok=True)
     df.to_csv(out_path, index=False, encoding="utf-8-sig")
     print(f"-> Đã lưu {len(df)} dòng vào: {out_path}")

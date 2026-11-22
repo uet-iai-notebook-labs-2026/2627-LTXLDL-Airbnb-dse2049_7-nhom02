@@ -446,6 +446,11 @@ def cleaning_data(config: dict, force_reload: bool = True) -> None:
         df_calendar = flag_calendar(df_calendar, qa_rules, seen_keys=seen_keys)
         df_calendar.to_parquet(snapshot_gold_path / 'calendar.parquet', index = False)
 
+        llm_label_path = snapshot_silver_path / 'llm_label.csv'
+        llm_label = pd.read_csv(llm_label_path)
+        df_llm_label = clean_reviews_df(llm_label, snapshot, 'llm_label')
+        df_llm_label.to_csv(snapshot_gold_path / 'llm_label.csv', encoding='utf-8-sig', index=False)
+        
         handle_label_path = snapshot_silver_path / 'handle_label.csv'
         handle_label = pd.read_csv(handle_label_path)
         df_handle_label = clean_reviews_df(handle_label, snapshot, 'handle_label')
