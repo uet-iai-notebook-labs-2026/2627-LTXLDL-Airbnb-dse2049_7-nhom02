@@ -6,11 +6,15 @@ from sklearn.metrics import accuracy_score, f1_score
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
-GOLD_LABELS_PATH = PROJECT_ROOT / "data" / "samples" / "gold_labels.csv"
-BASELINE_PATH    = PROJECT_ROOT / "data" / "processed" / "baseline_labels.csv"
-GOLD_DIR         = PROJECT_ROOT / "data" / "processed" / "gold"
-REPORT_PATH      = PROJECT_ROOT / "reports" / "evaluate_report.csv"
-ERRORS_PATH      = PROJECT_ROOT / "reports" / "evaluate_errors.csv"
+# 3 bảng dữ liệu đầu vào đều nằm trong data/processed
+PROCESSED_DIR     = PROJECT_ROOT / "data" / "processed"
+HANDLE_LABEL_PATH = PROCESSED_DIR / "handle_label.csv"
+BASELINE_PATH     = PROCESSED_DIR / "baseline_labels.csv"
+LLM_LABEL_PATH    = PROCESSED_DIR / "llm_labels.csv"
+
+# Báo cáo đầu ra
+REPORT_PATH = PROJECT_ROOT / "reports" / "evaluate_report.csv"
+ERRORS_PATH = PROJECT_ROOT / "reports" / "evaluate_errors.csv"
 
 VALID_SENTIMENTS = {"good", "bad", "neutral"}
 
@@ -23,61 +27,61 @@ OUTPUT_TOKENS_PER_REVIEW = 60     # Token kết quả JSON
 WORDS_TO_TOKENS          = 1.3    # 1 từ tiếng Anh ≈ 1.3 token
 VND_PER_USD              = 25_000
 
-#Tải nhãn tay
-def load_gold_labels(path: Path = GOLD_LABELS_PATH) -> pd.DataFrame:
+
+# Hàm xử lý lấy sentiment từ cột flags của handle_label
+def extract_handle_sentiment(flags: str) -> str | None:
+    if not isinstance(flags, str):
+        return None
+    for part in flags.split(","):
+        clean = part.strip().lower()
+        if clean in VALID_SENTIMENTS:
+            return clean
+    return None
+
+
+# 1. Tải nhãn tay từ data/processed/handle_label.csv -> trả về cột sentiment
+def load_handle_labels(path: Path = HANDLE_LABEL_PATH) -> pd.DataFrame:
     if not path.exists():
         raise FileNotFoundError(f"Không tìm thấy file nhãn tay: {path}")
 
-    df = pd.read_csv(path, encoding="utf-8-sig", dtype={"review_id": str})
-    df["true_sentiment"] = df["true_sentiment"].str.strip().str.lower()
-    df = df[df["true_sentiment"].isin(VALID_SENTIMENTS)].copy()
+    df = pd.read_csv(path, encoding="utf-8-sig", dtype=str)
+    df["review_id"] = df["id"].astype(str).str.strip()
+    df["sentiment"] = df["flags"].apply(extract_handle_sentiment)
+
+    df = df[df["sentiment"].isin(VALID_SENTIMENTS)].drop_duplicates("review_id").copy()
     return df
 
-#Tải kết quả Baseline
-def load_baseline_predictions(gold_df: pd.DataFrame, path: Path = BASELINE_PATH) -> pd.DataFrame:
+
+load_gold_labels = load_handle_labels
+
+
+# 2. Tải kết quả Baseline từ data/processed/baseline_labels.csv -> trả về cột sentiment
+def load_baseline_predictions(path: Path = BASELINE_PATH) -> pd.DataFrame:
     if not path.exists():
         raise FileNotFoundError(f"Không tìm thấy file baseline: {path}")
 
-    df = pd.read_csv(path, dtype={"id": str, "review_id": str})
-    df["_key"] = df["review_id"].astype(str).str.strip() if "review_id" in df.columns else df["id"].astype(str).str.strip()
+    df = pd.read_csv(path, dtype=str)
+    df["review_id"] = df.get("review_id", df.get("id")).astype(str).str.strip()
+    col = "sentiment" if "sentiment" in df.columns else "baseline_sentiment"
+    df["sentiment"] = df[col].str.strip().str.lower()
+    return df[["review_id", "sentiment"]].drop_duplicates("review_id").copy()
 
-    gold_ids = set(gold_df["review_id"].astype(str).str.strip())
-    matched = df[df["_key"].isin(gold_ids)].copy()
-    return matched
 
-#Tải kết quả LLM từ thư mục Gold chính thức
-def load_llm_predictions(gold_df: pd.DataFrame, gold_dir: Path = GOLD_DIR) -> pd.DataFrame | None:
-    if not gold_dir.exists():
+# 3. Tải kết quả LLM từ data/processed/llm_labels.csv -> trả về cột sentiment
+def load_llm_predictions(path: Path = LLM_LABEL_PATH) -> pd.DataFrame | None:
+    if not path.exists():
         return None
 
-    frames = []
-    llm_col = None
-
-    for snap_dir in sorted(gold_dir.iterdir()):
-        if not snap_dir.is_dir():
-            continue
-        p = snap_dir / "llm_label.csv"
-        if not p.exists():
-            continue
-
-        df = pd.read_csv(p, dtype={"id": str, "review_id": str})
-        sent_cols = [c for c in df.columns if "sentiment" in c.lower() and c != "comments"]
-        if sent_cols:
-            llm_col = sent_cols[0]
-            frames.append(df)
-
-    if not frames or llm_col is None:
+    df_llm = pd.read_csv(path, dtype=str)
+    if "sentiment" not in df_llm.columns:
         return None
 
-    df_llm = pd.concat(frames, ignore_index=True)
-    df_llm["_key"] = df_llm["review_id"].astype(str).str.strip() if "review_id" in df_llm.columns else df_llm["id"].astype(str).str.strip()
+    df_llm["review_id"] = df_llm.get("review_id", df_llm.get("id")).astype(str).str.strip()
+    df_llm["sentiment"] = df_llm["sentiment"].str.strip().str.lower()
+    return df_llm[["review_id", "sentiment"]].drop_duplicates("review_id").copy()
 
-    gold_ids = set(gold_df["review_id"].astype(str).str.strip())
-    matched = df_llm[df_llm["_key"].isin(gold_ids)].drop_duplicates("_key").copy()
-    matched["llm_sentiment"] = matched[llm_col].str.strip().str.lower()
-    return matched
 
-#Tính Accuracy và F1
+# Tính Accuracy và F1
 def compute_metrics(y_true: pd.Series, y_pred: pd.Series, method_name: str) -> dict:
     labels = sorted(VALID_SENTIMENTS)
     acc = accuracy_score(y_true, y_pred)
@@ -90,16 +94,19 @@ def compute_metrics(y_true: pd.Series, y_pred: pd.Series, method_name: str) -> d
         "n_samples": len(y_true),
     }
 
-#Phân tích lỗi
-def error_analysis(merged: pd.DataFrame, true_col: str, pred_col: str, method_name: str) -> pd.DataFrame:
-    errors = merged[merged[true_col] != merged[pred_col]].copy()
-    errors = errors[["review_id", "comments", true_col, pred_col]].rename(
-        columns={true_col: "true_sentiment", pred_col: "pred_sentiment"}
+
+# Phân tích lỗi
+def error_analysis(merged: pd.DataFrame, handle_col: str, pred_col: str, method_name: str) -> pd.DataFrame:
+    errors = merged[merged[handle_col] != merged[pred_col]].copy()
+    comment_col = "comments" if "comments" in errors.columns else "comments_x"
+    errors = errors[["review_id", comment_col, handle_col, pred_col]].rename(
+        columns={comment_col: "comments", handle_col: "handle_sentiment", pred_col: "pred_sentiment"}
     )
     errors["method"] = method_name
     return errors
 
-#Ước tính chi phí API
+
+# Ước tính chi phí API
 def estimate_cost(comments: pd.Series, total_reviews: int = TOTAL_CITY_REVIEWS) -> dict:
     avg_words = comments.dropna().apply(lambda x: len(str(x).split())).mean()
 
@@ -120,68 +127,66 @@ def estimate_cost(comments: pd.Series, total_reviews: int = TOTAL_CITY_REVIEWS) 
         "cost_4_snapshots_vnd": round(cost_total * 4 * VND_PER_USD, 0),
     }
 
-def evaluateMain() -> None:
-    gold_df = load_gold_labels()
-    gold_df["review_id"] = gold_df["review_id"].astype(str).str.strip()
 
+def evaluateMain() -> None:
+    handle_df = load_handle_labels()
     errors_list = []
     base_metrics = None
     llm_metrics  = None
 
-    #Đánh giá Baseline
-    baseline_df = load_baseline_predictions(gold_df)
-    merged_base = gold_df.merge(
-        baseline_df[["_key", "baseline_sentiment"]],
-        left_on="review_id",
-        right_on="_key",
+    # Đánh giá Baseline
+    baseline_df = load_baseline_predictions()
+    merged_base = handle_df.merge(
+        baseline_df,
+        on="review_id",
+        suffixes=("_handle", "_pred"),
         how="inner",
     )
-    merged_base["baseline_sentiment"] = merged_base["baseline_sentiment"].str.strip().str.lower()
-
     base_metrics = compute_metrics(
-        merged_base["true_sentiment"],
-        merged_base["baseline_sentiment"],
+        merged_base["sentiment_handle"],
+        merged_base["sentiment_pred"],
         "Baseline (Keyword Matching)",
     )
     base_errors = error_analysis(
         merged_base,
-        true_col="true_sentiment",
-        pred_col="baseline_sentiment",
+        handle_col="sentiment_handle",
+        pred_col="sentiment_pred",
         method_name="Baseline",
     )
     errors_list.append(base_errors)
 
-    #Đánh giá LLM
-    llm_df = load_llm_predictions(gold_df)
+    # Đánh giá LLM
+    llm_df = load_llm_predictions()
     llm_errors_count = 0
     if llm_df is not None:
-        merged_llm = gold_df.merge(
-            llm_df[["_key", "llm_sentiment"]],
-            left_on="review_id",
-            right_on="_key",
+        merged_llm = handle_df.merge(
+            llm_df,
+            on="review_id",
+            suffixes=("_handle", "_pred"),
             how="inner",
         )
-        merged_llm = merged_llm.dropna(subset=["llm_sentiment"])
-        merged_llm = merged_llm[merged_llm["llm_sentiment"].isin(VALID_SENTIMENTS)].copy()
+        merged_llm = merged_llm.dropna(subset=["sentiment_pred"])
+        merged_llm = merged_llm[merged_llm["sentiment_pred"].isin(VALID_SENTIMENTS)].copy()
         if not merged_llm.empty:
             llm_metrics = compute_metrics(
-                merged_llm["true_sentiment"],
-                merged_llm["llm_sentiment"],
+                merged_llm["sentiment_handle"],
+                merged_llm["sentiment_pred"],
                 "LLM (Gemini)",
             )
             llm_errors = error_analysis(
                 merged_llm,
-                true_col="true_sentiment",
-                pred_col="llm_sentiment",
+                handle_col="sentiment_handle",
+                pred_col="sentiment_pred",
                 method_name="LLM",
             )
             llm_errors_count = len(llm_errors)
             errors_list.append(llm_errors)
 
-    #Ước tính chi phí
-    cost_info = estimate_cost(gold_df["comments"])
+    # Ước tính chi phí
+    comments_series = handle_df["comments"] if "comments" in handle_df.columns else pd.Series(dtype=str)
+    cost_info = estimate_cost(comments_series)
 
-    #Tổng hợp evaluate_report
+    # Tổng hợp evaluate_report
     report_rows = [
         {
             "Phương pháp": "Baseline (Keyword Matching)",
@@ -208,14 +213,11 @@ def evaluateMain() -> None:
     ]
 
     report_df = pd.DataFrame(report_rows)
-
     REPORT_PATH.parent.mkdir(parents=True, exist_ok=True)
     report_df.to_csv(REPORT_PATH, index=False, encoding="utf-8-sig")
 
     if errors_list:
         pd.concat(errors_list, ignore_index=True).to_csv(ERRORS_PATH, index=False, encoding="utf-8-sig")
-
-    print(f"Đã lưu kết quả đánh giá vào: {REPORT_PATH}")
 
 
 if __name__ == "__main__":

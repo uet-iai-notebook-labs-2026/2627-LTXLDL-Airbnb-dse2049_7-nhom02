@@ -1,4 +1,4 @@
-﻿review_id,comments,true_sentiment,pred_sentiment,method
+﻿review_id,comments,handle_sentiment,pred_sentiment,method
 936821075274448986,"The apartment is pleasantly furnished and centrally located. The large living area was the best part of the apartment, with views of the foreshore. The bedroom is located on the central atrium of the building and loud echoing noise woke us up at all hours. Simon communicated well.",good,neutral,Baseline
 560884773,Noisy with being part of the household and the entertainment area right on top of your bedroom. No kitchen with no Tv couch,bad,neutral,Baseline
 820149846752478892,"Wane and Chris don’t disappoint. We’ve stayed at their place for the second time now and will come back any time. They are both outstanding, helpful and friendly hosts. Their place is close to all the nice restaurants and yet in a very quiet part of the neighborhood. Go there and you get the best of both worlds with a regular friendly chat included!",good,bad,Baseline
