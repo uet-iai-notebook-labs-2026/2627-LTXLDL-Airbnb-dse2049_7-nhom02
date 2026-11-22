@@ -448,8 +448,7 @@ def cleaning_data(config: dict, force_reload: bool = True) -> None:
 
         llm_label_path = snapshot_silver_path / 'llm_label.csv'
         llm_label = pd.read_csv(llm_label_path)
-        df_llm_label = clean_reviews_df(llm_label, snapshot, 'llm_labels')
-        df_llm_label = df_llm_label.loc[df_llm_label['snapshot_date'] == snapshot]
+        df_llm_label = clean_reviews_df(llm_label, snapshot, 'llm_label')
         df_llm_label.to_csv(snapshot_gold_path / 'llm_label.csv', encoding='utf-8-sig', index=False)
 
 
