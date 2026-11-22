@@ -1,8 +1,9 @@
 import re
+import logging
+import pandas as pd
 from pathlib import Path
 
-import pandas as pd
-
+logger = logging.getLogger(__name__)
 
 KEYWORDS: dict[str, list[str]] = {
     #Sentiment 
@@ -255,7 +256,11 @@ def load_llm_labels() -> pd.DataFrame:
 
     merged = pd.concat(frames, ignore_index=True)
     merged = merged.drop_duplicates(subset=["review_id"]).reset_index(drop=True)
-    print(f"-> Đã gộp {len(merged)} reviews duy nhất từ {len(frames)} snapshot")
+    logger.debug(
+        "[Baseline] Đã gộp %d review duy nhất từ %d snapshot",
+        len(merged),
+        len(frames),
+    )
     return merged
 
 
@@ -292,33 +297,39 @@ def run_baseline(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-def print_summary(df: pd.DataFrame) -> None:
+def log_summary(df: pd.DataFrame) -> None:
     """In tóm tắt phân phối nhãn baseline để kiểm tra nhanh."""
-    print("\n=== Phân phối Sentiment (Baseline) ===")
-    print(df["baseline_sentiment"].value_counts().to_string())
+    if not logger.isEnabledFor(logging.DEBUG):
+        return
 
-    print("\n=== Phân phối Responsiveness (Baseline) ===")
-    print(df["baseline_responsive"].value_counts(dropna=False).to_string())
-
-    print("\n=== Phân phối Transport (Baseline) ===")
-    print(df["baseline_transport"].value_counts(dropna=False).to_string())
-
+    logger.debug(
+        "[Baseline] Phân phối cảm xúc\n%s",
+        df["baseline_sentiment"].value_counts().to_string(),
+    )
+    logger.debug(
+        "[Baseline] Phân phối phản hồi của chủ nhà\n%s",
+        df["baseline_responsive"].value_counts(dropna=False).to_string(),
+    )
+    logger.debug(
+        "[Baseline] Phân phối nhãn giao thông\n%s",
+        df["baseline_transport"].value_counts(dropna=False).to_string(),
+    )
 
 def save_results(df: pd.DataFrame) -> Path:
     """Xuất kết quả baseline ra CSV."""
     out_path = _project_root() / "data" / "processed" /"baseline_labels.csv"
     out_path.parent.mkdir(parents=True, exist_ok=True)
     df.to_csv(out_path, index=False, encoding="utf-8-sig")
-    print(f"-> Đã lưu {len(df)} dòng vào: {out_path}")
+    logger.info("[Baseline] Đã lưu %d dòng vào %s", len(df), out_path)
     return out_path
 
 
 def baselineMain() -> Path:
     """Entry point: chạy toàn bộ pipeline baseline."""
-    print("Đang chạy phân loại Baseline (không dùng LLM)...")
+    logger.info("[Baseline] Bắt đầu phân loại bằng từ khóa")
     df = load_llm_labels()
     df = run_baseline(df)
-    print_summary(df)
+    log_summary(df)
     return save_results(df)
 
 

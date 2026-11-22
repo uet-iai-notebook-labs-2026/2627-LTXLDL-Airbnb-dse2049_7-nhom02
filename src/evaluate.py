@@ -2,7 +2,10 @@ from __future__ import annotations
 
 from pathlib import Path
 import pandas as pd
+import logging
 from sklearn.metrics import accuracy_score, f1_score, precision_score, recall_score, precision_score, recall_score
+
+logger = logging.getLogger(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -69,10 +72,12 @@ def load_baseline_predictions(path: Path = BASELINE_PATH) -> pd.DataFrame:
 # 3. Tải kết quả LLM từ data/processed/llm_labels.csv -> trả về cột sentiment
 def load_llm_predictions(path: Path = LLM_LABEL_PATH) -> pd.DataFrame | None:
     if not path.exists():
+        logger.warning("[Evaluate] Thiếu tệp dự đoán LLM %s", path)
         return None
 
     df_llm = pd.read_csv(path)
     if "sentiment" not in df_llm.columns:
+        logger.warning("[Evaluate] Thiếu cột sentiment trong %s", path)
         return None
 
     raw_id = df_llm["review_id"] if "review_id" in df_llm.columns else df_llm["id"]
@@ -186,6 +191,8 @@ def evaluateMain() -> None:
             llm_errors_count = len(llm_errors)
             errors_list.append(llm_errors)
 
+    if llm_metrics is None:
+        logger.warning("[Evaluate] Không có mẫu LLM hợp lệ để chấm")
     # Ước tính chi phí
     comments_series = handle_df["comments"] if "comments" in handle_df.columns else pd.Series(dtype=str)
     cost_info = estimate_cost(comments_series)
@@ -225,8 +232,16 @@ def evaluateMain() -> None:
     report_df.to_csv(REPORT_PATH, index=False, encoding="utf-8-sig")
 
     if errors_list:
+      
         pd.concat(errors_list, ignore_index=True).to_csv(ERRORS_PATH, index=False, encoding="utf-8-sig")
-
+    logger.info(
+        "[Evaluate] Baseline %d/%d mẫu · LLM %d/%d mẫu · Báo cáo %s",
+        base_metrics["n_samples"] if base_metrics else 0,
+        len(handle_df),
+        llm_metrics["n_samples"] if llm_metrics else 0,
+        len(handle_df),
+        REPORT_PATH,
+    )
 
 if __name__ == "__main__":
     evaluateMain()
