@@ -197,6 +197,9 @@ def load_silver_file(config: dict, force_reload: bool = False) -> None:
 
         for name, df in snapshot_dfs.items():
             # File mẫu nhãn tay & LLM lưu CSV
+
+            df['snapshot_date'] = pd.to_datetime(snapshot)
+
             if name in ['handle_label', 'llm_label']:
                 file_name = f"{name}.csv"
                 df.to_csv(snapshot_file_path / file_name, index=False, encoding='utf-8-sig')
@@ -226,7 +229,6 @@ def clean_listing_df(df: pd.DataFrame, snapshot_date: str, name: str = 'listing'
 
     df['listing_id'] = pd.to_numeric(df['id'], errors='coerce').astype('Int64')
     df['id'] = df['listing_id']
-    df['snapshot_date'] = pd.to_datetime(snapshot_date)
 
     df['price'] = pd.to_numeric(
         df['price'].astype(str).str.replace(r'[^0-9.]', '', regex=True).str.strip(),
@@ -316,7 +318,6 @@ def clean_calendar_df(df: pd.DataFrame, snapshot_date: str, name: str = 'calenda
     df = df.copy()
     df['listing_id'] = pd.to_numeric(df['listing_id'], errors = 'coerce').astype('Int64')
     df['date'] = pd.to_datetime(df['date'], errors = 'coerce')
-    df['snapshot_date'] = pd.to_datetime(snapshot_date)
 
     df['available'] = (df['available'] == 't')
 
@@ -350,7 +351,6 @@ def clean_reviews_df(df: pd.DataFrame, snapshot_date: str, name: str) -> pd.Data
     df['id'] = pd.to_numeric(df['id'], errors='coerce').astype('Int64')
     df['listing_id'] = pd.to_numeric(df['listing_id'], errors='coerce').astype('Int64')
     df['review_id'] = df['id']
-    df['snapshot_date'] = pd.to_datetime(snapshot_date)
     df['date'] = pd.to_datetime(df['date'], errors='coerce')
     df['comments'] = df['comments'].astype(str).str.replace(r'<[^>]+>', ' ', regex=True) \
                                                 .str.replace('&amp;', '&', regex=False) \
@@ -448,15 +448,10 @@ def cleaning_data(config: dict, force_reload: bool = True) -> None:
 
         llm_label_path = snapshot_silver_path / 'llm_label.csv'
         llm_label = pd.read_csv(llm_label_path)
-        df_llm_label = clean_reviews_df(llm_label, snapshot, 'llm_label')
+        df_llm_label = clean_reviews_df(llm_label, snapshot, 'llm_labels')
+        df_llm_label = df_llm_label.loc[df_llm_label['snapshot_date'] == snapshot]
         df_llm_label.to_csv(snapshot_gold_path / 'llm_label.csv', encoding='utf-8-sig', index=False)
-        
-        handle_label_path = snapshot_silver_path / 'handle_label.csv'
-        handle_label = pd.read_csv(handle_label_path)
-        df_handle_label = clean_reviews_df(handle_label, snapshot, 'handle_label')
-        df_handle_label.to_csv(snapshot_gold_path / 'handle_label.csv', encoding = 'utf-8-sig', index = False)
 
-clean_data = cleaning_data
 
 def add_flag(df:pd.DataFrame, mask:pd.Series, flag:str):
     df.loc[mask,"qa_valid"] = False
