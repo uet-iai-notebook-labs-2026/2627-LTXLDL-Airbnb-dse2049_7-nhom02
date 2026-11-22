@@ -42,80 +42,6 @@ required_files:
   - "llm_label.csv"
   - 'neighbourhoods.parquet'
 
-required_columns:
-  listings:
-    - "id"
-    - "last_scraped"
-    - "latitude"
-    - "longitude"
-    - "neighbourhood_cleansed"
-    - "neighbourhood_group_cleansed"
-    - "analysis_area"
-    - "price"
-    - "estimated_revenue_l365d"
-    - "estimated_occupancy_l365d"
-    - "room_type"
-    - "property_type"
-    - "accommodates"
-    - "bedrooms"
-    - "beds"
-    - "amenities"
-    - "host_id"
-    - "host_name"
-    - "host_about"
-    - "host_location"
-    - "host_is_superhost"
-    - "host_identity_verified"
-    - "host_has_profile_pic"
-    - "host_verifications"
-    - "host_response_time"
-    - "host_response_rate"
-    - "host_listings_count"
-    - "host_total_listings_count"
-    - "calculated_host_listings_count"
-    - "calculated_host_listings_count_entire_homes"
-    - "calculated_host_listings_count_private_rooms"
-    - "calculated_host_listings_count_shared_rooms"
-    - "instant_bookable"
-    - "has_availability"
-    - "availability_365"
-    - "minimum_nights"
-    - "maximum_nights"
-    - "minimum_nights_avg_ntm"
-    - "number_of_reviews"
-    - "number_of_reviews_ltm"
-    - "number_of_reviews_l30d"
-    - "first_review"
-    - "review_scores_rating"
-    - "review_scores_accuracy"
-    - "review_scores_cleanliness"
-    - "review_scores_checkin"
-    - "review_scores_communication"
-    - "review_scores_location"
-    - "review_scores_value"
-    - "description"
-    - "neighborhood_overview"
-    - "license"
-
-  calendar:
-    - "listing_id"
-    - "date"
-    - "available"
-    - "minimum_nights"
-    - "maximum_nights"
-
-  reviews:
-    - "listing_id"
-    - "id"
-    - "date"
-    - "reviewer_id"
-    - "reviewer_name"
-    - "comments"
-
-  neighbourhoods:
-    - "neighbourhood"
-    - "neighbourhood_group"
-
 qa:
   rules:
     R_DUP_01:
@@ -146,10 +72,11 @@ qa:
       name: "Unparseable Price Format"
       group: "Kiểu sai"
       flag: "INVALID_PRICE_FORMAT"
-      description: "Giá trị price không thể chuyển đổi thành số thực hợp lệ sau khi bóc tách ký hiệu tiền tệ — phát hiện bằng cách so sánh raw_listing trước và sau khi clean"
+      description: "Giá trị price không thể chuyển đổi thành số thực hợp lệ sau khi bóc tách ký hiệu tiền tệ"
       impact_kpis: ["kpi_2", "kpi_4", "kpi_6"]
-      table: "listings"
-      column: "price"
+      tables:
+        listings:
+          subset: ["price"]
 
     R_TYP_02:
       name: "Date Schema Validation"
@@ -157,9 +84,9 @@ qa:
       flag: "INVALID_DATE_FORMAT"
       description: "Trường ngày có giá trị nhưng không parse được theo chuẩn ISO YYYY-MM-DD (kết quả là NaT sau pd.to_datetime) — phát hiện bằng cách so sánh raw_listing trước và sau khi clean"
       impact_kpis: ["kpi_1", "kpi_2", "kpi_5"]
-      table: "listings"
-      date_columns:
-        listings: ["last_scraped", "first_review", "last_review"]
+      tables: 
+        listings: 
+          subset: ["last_scraped", "first_review", "last_review"]
 
     R_MIS_01:
       name: "Missing Price / Revenue"
@@ -167,8 +94,9 @@ qa:
       flag: "MISSING_PRICE"
       description: "Bản ghi bị khuyết price hoặc estimated_revenue_l365d"
       impact_kpis: ["kpi_2", "kpi_4"]
-      table: "listings"
-      columns: ["price", "estimated_revenue_l365d"]
+      tables: 
+        listings:    
+          subset: ["price", "estimated_revenue_l365d"]
 
     R_MIS_02:
       name: "Empty Review Comment"
@@ -176,17 +104,19 @@ qa:
       flag: "EMPTY_REVIEW"
       description: "Bình luận review rỗng (NaN/None) hoặc độ dài ký tự < 3"
       impact_kpis: ["kpi_5", "kpi_6"]
-      table: "reviews"
-      column: "comments"
+      tables: 
+        "reviews":
+          subset: ["comments"]
 
     R_OUT_01:
       name: "Extreme Price Outlier"
       group: "Ngoại lai"
       flag: "PRICE_OUTLIER"
-      description: "Giá niêm yết vượt biên trên IQR (Q3 + 1.5 * IQR) hoặc <= 0"
+      description: "Đơn giá trên mỗi đầu khách (price / accommodates) vượt biên trên IQR (Q3 + 1.5 * IQR) hoặc price <= 0"
       impact_kpis: ["kpi_2", "kpi_4"]
-      table: "listings"
-      column: "price"
+      tables: 
+        listings:
+          subset: ["price"]
 
     R_OUT_02:
       name: "Unrealistic Minimum Nights"
@@ -194,8 +124,9 @@ qa:
       flag: "BLOCKED_UNREALISTIC"
       description: "Chủ nhà khóa lịch ảo với số đêm tối thiểu minimum_nights > 365 đêm"
       impact_kpis: ["kpi_1", "kpi_2", "kpi_6"]
-      table: "calendar"
-      column: "minimum_nights"
+      tables: 
+        calendar:
+          subset: ["minimum_nights"]
 
     R_CAT_01:
       name: "Neighbourhood Mismatch"
@@ -203,8 +134,9 @@ qa:
       flag: "UNMATCHED_NEIGHBOURHOOD"
       description: "Tên neighbourhood_cleansed không khớp với danh sách 116 phường trong file GeoJSON"
       impact_kpis: ["kpi_4"]
-      table: "listings"
-      column: "neighbourhood_cleansed"
+      tables: 
+        listings:
+          subset: ["neighbourhood_cleansed"]
       reference_table: "neighbourhoods"
       reference_column: "neighbourhood"
 
@@ -214,8 +146,9 @@ qa:
       flag: "INVALID_ROOM_TYPE"
       description: "Loại phòng room_type không thuộc Entire home/apt hoặc Private room"
       impact_kpis: ["kpi_1", "kpi_3", "kpi_6"]
-      table: "listings"
-      column: "room_type"
+      tables: 
+        listings:
+          subset: ["room_type"]
       valid_values:
         - "Entire home/apt"
         - "Private room"

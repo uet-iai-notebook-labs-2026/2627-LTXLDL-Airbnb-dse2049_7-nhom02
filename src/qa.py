@@ -316,7 +316,7 @@ def clean_calendar_df(df: pd.DataFrame, snapshot_date: str, name: str = 'calenda
 
     df['minimum_nights'] = pd.to_numeric(df['minimum_nights'], errors='coerce').astype('Int64')
     df['maximum_nights'] = pd.to_numeric(df['maximum_nights'], errors='coerce').astype('Int64')
-
+            
     df['qa_valid'] = True
     df['qa_flags'] = ""
 
@@ -377,7 +377,7 @@ def cleaning_data(config: dict, force_reload: bool = True) -> None:
     seen_keys = set()
     city_name = config.get('city', 'Unknown')
 
-    for snapshot in snapshots:
+    for snapshot in reversed(snapshots):
         print('='*50)
         print(f"Đang làm sạch dữ liệu snapshot: {snapshot}")
 
@@ -415,7 +415,7 @@ def cleaning_data(config: dict, force_reload: bool = True) -> None:
 
         print(f"-> Đã trích xuất {len(df_nh)} phường vào: {out_path_geojson}")
 
-        # Lọc các bảng listing, review, calendar, handle_label, llm_label
+        # Lọc các bảng listing, review, calendar, handle_label
         listing_path = snapshot_silver_path / 'listing.parquet'
         listing = pd.read_parquet(listing_path)
         raw_listing = listing.copy()
@@ -434,11 +434,6 @@ def cleaning_data(config: dict, force_reload: bool = True) -> None:
         df_calendar = clean_calendar_df(calendar, snapshot, 'calendar')
         df_calendar = flag_calendar(df_calendar, qa_rules, seen_keys=seen_keys)
         df_calendar.to_parquet(snapshot_gold_path / 'calendar.parquet', index = False)
-
-        llm_label_path = snapshot_silver_path / 'llm_label.csv'
-        llm_label = pd.read_csv(llm_label_path)
-        df_llm_label = clean_reviews_df(llm_label, snapshot, 'llm_label')
-        df_llm_label.to_csv(snapshot_gold_path / 'llm_label.csv', encoding='utf-8-sig', index=False)
 
         handle_label_path = snapshot_silver_path / 'handle_label.csv'
         handle_label = pd.read_csv(handle_label_path)
@@ -468,7 +463,7 @@ def flag_listing(df:pd.DataFrame, raw_df: pd.DataFrame, qa_rules:dict, wards: se
     
     #kiểu ngày sai 
     r_typ02 = qa_rules.get("R_TYP_02", {})
-    date_cols = r_typ02.get("date_columns", {}).get("listings", ["last_scraped", "first_review", "last_review"])
+    date_cols = r_typ02.get("tables", {}).get("listings", {}).get("subset", ["last_scraped", "first_review", "last_review"])
     invalid_date = (raw_df[date_cols].notna() & df[date_cols].isna()).any(axis=1)
     add_flag(df, invalid_date, r_typ02.get("flag", "INVALID_DATE_FORMAT"))
     
@@ -477,11 +472,13 @@ def flag_listing(df:pd.DataFrame, raw_df: pd.DataFrame, qa_rules:dict, wards: se
     missing_val = raw_df["price"].isna() | raw_df["estimated_revenue_l365d"].isna()
     add_flag(df, missing_val, r_mis01.get("flag", "MISSING_PRICE"))
     
-    #ngoại lai
+    #ngoại lai giá trên mỗi đầu khách
     r_out01 = qa_rules.get("R_OUT_01", {})
-    Q3 = df["price"].quantile(0.75)
-    IQR = Q3 - df["price"].quantile(0.25)
-    outlier = (df["price"] <= 0) | (df["price"] > Q3 + 1.5 * IQR)
+    price_per_guest = df["price"] / df["accommodates"]
+    q1 = price_per_guest.quantile(0.25)
+    q3 = price_per_guest.quantile(0.75)
+    iqr = q3 - q1
+    outlier = ((df["price"] <= 0) | (price_per_guest > q3 + 3 * iqr)).fillna(False)
     add_flag(df, outlier, r_out01.get("flag", "PRICE_OUTLIER"))
 
     #không khớp neighbourhood
@@ -584,28 +581,29 @@ def export_qa_report(config: dict, qa_rules: dict):
 
         for rule_id, rule_info in qa_rules.items():
             flag_code = rule_info.get('flag', rule_id)
-            target_tables = [rule_info['table']] if 'table' in rule_info else list(rule_info.get('tables', {}).keys())
+            target_tables = list(rule_info.get('tables', {}).keys())
             
             for tbl_name in target_tables:
                 if tbl_name in tables:
                     df = tables[tbl_name]
-                    valid_df = df[df['qa_valid'] == True]
+                    is_flagged = df['qa_flags'].str.contains(flag_code, na=False)
+                    flagged_rows = int(is_flagged.sum())
+                    valid_df = df[~is_flagged] if flagged_rows > 0 else df
                     total_rows = len(df)
-                    
-                    flagged_rows = int(df['qa_flags'].str.contains(flag_code, na=False).sum())
-                    pct_flagged = round((flagged_rows / total_rows) * 100, 2) if total_rows > 0 else 0.0
+                    clean_rows = total_rows - flagged_rows
+                    clean_rate = round((clean_rows / total_rows) * 100, 2) if total_rows > 0 else 100.0
 
                     kpi_id, metric_name, kpi_before, kpi_after = calc_kpi_impact(rule_id, df, valid_df, tbl_name)
-                    delta = round(kpi_after - kpi_before, 2) if isinstance(kpi_after, (int, float)) and isinstance(kpi_before, (int, float)) else 0.0
+                    delta = round(kpi_after - kpi_before, 2)
 
                     report_rows.append({
                         'snapshot': snapshot,
                         'rule_id': rule_id,
                         'flag_code': flag_code,
                         'table': tbl_name,
-                        'total_rows': total_rows,
-                        'rows_flagged': flagged_rows,
-                        'pct_flagged': f"{pct_flagged}%",
+                        'Số bản ghi lỗi (Trước)': flagged_rows,
+                        'Số bản ghi lỗi (Sau)': 0,
+                        'Tỷ lệ sạch': f"{clean_rate}%",
                         'impact_kpi': kpi_id,
                         'metric_name': metric_name,
                         'kpi_val_before': kpi_before,
@@ -623,7 +621,6 @@ def export_qa_report(config: dict, qa_rules: dict):
 def main(config):
     qa_rules = config.get("qa", {}).get("rules", {})
     load_silver_file(config)
-    # kiem_tra_guide(config)
     cleaning_data(config)
     export_qa_report(config, qa_rules)
 

@@ -54,10 +54,7 @@ def main():
 
     # viz
     print("Vẽ biểu đồ tự động")
-    viz_data(config)
-
-    print("ĐÃ CHẠY XONG BƯỚC DOWNLOAD VÀ LÀM SẠCH.")
-
+    saved_figures = viz_data(config)
 
 if __name__ == "__main__":
     main()

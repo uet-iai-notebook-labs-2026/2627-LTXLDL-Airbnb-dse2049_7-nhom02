@@ -56,14 +56,21 @@ def _pct_fmt(already_percent: bool = False):
     return FuncFormatter(lambda x, _p: f"{x:.0f}%" if already_percent else f"{x * 100:.0f}%")
 
 
-def _read(path: Path) -> Optional[pd.DataFrame]:
-    if not path.exists():
-        print(f"[bỏ qua] Không thấy {path.name}")
-        return None
-    df = pd.read_csv(path)
+def _read(path: Path) -> pd.DataFrame:
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"Thiếu file CSV đầu vào cho biểu đồ: {path}"
+        )
+    try:
+        df = pd.read_csv(path)
+    except pd.errors.EmptyDataError as error:
+        raise ValueError(
+            f"File CSV không có dữ liệu hoặc tiêu đề cột: {path}"
+        ) from error
     if df.empty:
-        print(f"[bỏ qua] {path.name} rỗng")
-        return None
+        raise ValueError(
+            f"File CSV có tiêu đề cột nhưng không có dòng dữ liệu: {path}"
+        )
     return df
 
 
@@ -341,19 +348,57 @@ def plot_kpi_3(in_dir: Path, out_dir: Path, config: dict) -> list:
 ### thêm kpi ds
 PLOTTERS = [plot_kpi_1, plot_kpi_2, plot_kpi_3]
 
+# Cập nhật danh sách này khi thêm hoặc đổi tên biểu đồ.
+EXPECTED_FIGURES = {
+    "kpi1_listing_growth.png",
+    "kpi2_revenue_daily.png",
+    "kpi2_revenue_monthly.png",
+    "kpi3_host_concentration.png",
+}
+
 def main(config: dict) -> list:
     in_dir = Path(config["data_processed"])
     out_dir = Path(config.get("figures_dir", "figures"))
     print(f"Vẽ biểu đồ từ {in_dir} -> {out_dir}")
-    saved = []
-    for fn in PLOTTERS:
-        try:
-            saved += fn(in_dir, out_dir, config)
-        except Exception as err:  # một hình lỗi không làm chết cả pipeline
-            warnings.warn(f"{fn.__name__} thất bại: {type(err).__name__}: {err}")
-    print(f"Đã tạo {len(saved)} hình.")
-    return saved
 
+    saved = []
+
+    for plotter in PLOTTERS:
+        try:
+            saved.extend(plotter(in_dir, out_dir, config))
+        except Exception as error:
+            # Dừng bước viz và báo rõ hàm thất bại.
+            raise RuntimeError(
+                f"Vẽ biểu đồ thất bại tại {plotter.__name__}, "
+                f"thư mục dữ liệu đầu vào là {in_dir}"
+            ) from error
+
+    # So sánh tên hình vừa tạo với bộ đầu ra bắt buộc.
+    # PNG cũ có sẵn trong thư mục sẽ không được tự thêm vào saved.
+    generated_names = {path.name for path in saved}
+    missing_names = EXPECTED_FIGURES - generated_names
+
+    if missing_names:
+        raise RuntimeError(
+            "Bước vẽ chưa tạo đủ hình bắt buộc trong lần chạy này. "
+            f"Các hình còn thiếu: {', '.join(sorted(missing_names))}"
+        )
+
+    # Kiểm tra các đường dẫn trả về thực sự có file và kích thước > 0.
+    invalid_files = [
+        str(path)
+        for path in saved
+        if not path.is_file() or path.stat().st_size == 0
+    ]
+
+    if invalid_files:
+        raise RuntimeError(
+            "Các file hình sau bị thiếu hoặc có kích thước bằng 0: "
+            + ", ".join(invalid_files)
+        )
+
+    print(f"Đã tạo thành công {len(saved)} hình.")
+    return saved
 
 if __name__ == "__main__":
     import yaml
