@@ -368,7 +368,6 @@ def mergeSilverFiles(silverFiles: Sequence[tuple[str, pd.DataFrame]]) -> pd.Data
         
         frame = dataFrame.copy()
         frame["_row_id"] = rowIds
-        frame["_row_id"] = rowIds
         frame["_source_path"] = normalizedPath
         frame["_source_row_position"] = rowPositions
         frames.append(frame)
@@ -547,6 +546,12 @@ def processReviews(
                 failureFile.flush()
                 failed += 1
 
+                err_text = f"{lastError}".lower()
+                if "429" in err_text or "resource_exhausted" in err_text or "quota" in err_text:
+                    print(f"\n⚠️ [THÔNG BÁO TẠM DỪNG] Tài khoản đã chạm hạn mức API (HTTP 429 - Too Many Requests).")
+                    print(f"-> Đã gán nhãn thành công: {successful} reviews (toàn bộ đã lưu an toàn vào cache).")
+                    print(f"-> Hãy đổi API key mới hoặc đợi reset quota rồi chạy lại để tiếp tục.\n")
+                    break 
     return {
         "successful": successful,
         "skipped": skipped,
