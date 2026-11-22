@@ -3,12 +3,16 @@ import numpy as np
 import yaml
 import os
 import argparse
+import logging
 from pathlib import Path
-
+from dotenv import load_dotenv
+from src.llm import llmMain as llm_data
 from src.download import main as download_data
 from src.qa import main as qa_data
 from src.kpi import main as kpi_data
 from src.viz import main as viz_data
+
+logger = logging.getLogger(__name__)
 
 def main():
     # 1. Khai báo tham số được nhận từ terminal
@@ -23,6 +27,11 @@ def main():
 
     # 2. Đọc tham số người dùng đã nhập, args.config chứa đường dẫn file
     args = parser.parse_args()
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(levelname)-7s %(message)s",
+    )
+    logging.getLogger("matplotlib.category").setLevel(logging.WARNING)
     config_path = Path(args.config)
 
     # 3. Kiểm tra đường dẫn trước khi mở file
@@ -41,20 +50,26 @@ def main():
         parser.error("Nội dung cấu hình phải là các cặp khóa và giá trị.")
 
 
-    # Download và làm sạch data (download.py)
-    print("Kiểm tra và tải dữ liệu thô...")
+    logger.info("[1/5 Tải dữ liệu] Bắt đầu kiểm tra dữ liệu thô")
     download_data(config)
-    
-    # Lọc và làm sạch (qa.py)
+    logger.info("[1/5 Tải dữ liệu] Đã kiểm tra dữ liệu thô")
+
+    logger.info("[2/5 QA] Bắt đầu lọc và làm sạch dữ liệu")
     qa_data(config)
+    logger.info("[2/5 QA] Đã xuất báo cáo kiểm tra chất lượng dữ liệu")
 
-    # Tính và xuất KPI (kpi.py)
-    print("Tính toán các chỉ số KPI")
-    kpi_data(config)
+    # logger.info("[3/5 LLM] Bắt đầu gán nhãn đánh giá")
+    # load_dotenv()
+    # labelled_reviews_path = llm_data(config)
+    # logger.info("[3/5 LLM] Đã xuất kết quả gán nhãn vào %s", labelled_reviews_path)
 
-    # viz
-    print("Vẽ biểu đồ tự động")
+    logger.info("[4/5 KPI] Bắt đầu tính chỉ số")
+    kpi_outputs = kpi_data(config)
+    logger.info("[4/5 KPI] Đã xuất %d tệp CSV", len(kpi_outputs))
+
+    logger.info("[5/5 Biểu đồ] Bắt đầu vẽ biểu đồ")
     saved_figures = viz_data(config)
+    logger.info("[5/5 Biểu đồ] Đã lưu %d biểu đồ", len(saved_figures))
 
 if __name__ == "__main__":
     main()

@@ -1,10 +1,11 @@
 import tempfile
 import time
-
+import logging
 import requests
 import yaml
 from pathlib import Path
 
+logger = logging.getLogger(__name__)
 
 def download_file(url: str, file_path: Path) -> None:
     """
@@ -47,7 +48,7 @@ def download_file(url: str, file_path: Path) -> None:
 
     # Bỏ qua file đích đã có để tránh tải lại ở mỗi lần chạy pipeline.
     if file_path.is_file():
-        print(f"{file_path} đã tồn tại")
+        logger.debug("[Tải dữ liệu] Dùng lại tệp %s", file_path)
         return
 
     max_attempts = 3
@@ -91,7 +92,7 @@ def download_file(url: str, file_path: Path) -> None:
 
             # Chỉ tạo file đích sau khi tải xong và đóng file tạm.
             temp_path.replace(file_path)
-            print(f"Tải thành công {file_path}")
+            logger.info("[Tải dữ liệu] Đã tải %s", file_path)
             return
 
         except requests.RequestException as error:
@@ -110,9 +111,12 @@ def download_file(url: str, file_path: Path) -> None:
             # Truyền lỗi ra ngoài để pipeline dừng khi đã hết lượt thử.
             if attempt == max_attempts:
                 raise
-            print(
-                f"Tải {file_path} thất bại ở lần {attempt}: {error}. "
-                "Sẽ thử lại."
+            logger.warning(
+                "[Tải dữ liệu] Lần tải %d/%d thất bại với %s. Sẽ thử lại. Lỗi: %s",
+                attempt,
+                max_attempts,
+                file_path,
+                error,
             )
 
             # Chờ 1 giây sau lần đầu và 2 giây sau lần thứ hai.
@@ -126,7 +130,6 @@ def download_file(url: str, file_path: Path) -> None:
 
 def main(config):
     #Load file config
-    print("==================================================")
 
     base_url = config['base_url']
     snapshots = config['snapshots']
@@ -148,15 +151,11 @@ def main(config):
             file_url = f"{base_url}{snapshot}/{sub_path}"
             download_file(file_url, file_path)
         
-    print("==================================================")
 
     # Tải guide file
-    print("Đang tải guide_file...")
     guide_file_path = Path(config['guide_file_path'])
     guide_file_url = config['guide_file_url']
     download_file(guide_file_url, guide_file_path)
-    print("File hướng dẫn đã sẵn sàng.")
-    print("==================================================")
 
 if __name__ == "__main__":
     config_path = "configs/city.yaml"
