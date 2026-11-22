@@ -1,9 +1,10 @@
-import warnings
+
 from pathlib import Path
 from typing import Optional
 import numpy as np
 import pandas as pd
 import logging
+import re
 
 logger = logging.getLogger(__name__)
 
@@ -12,7 +13,7 @@ CALENDAR_COLS = [
     "snapshot_date", "qa_valid",
 ]
 
-REVIEW_COLS = ["listing_id", "date", "qa_valid"]
+REVIEW_COLS = ["listing_id", "id", "date", "comments", "qa_valid"]
 
 # sau qa.py:
 # listing: price, estimated_revenue_l365d, latitude, longitude (float); 
@@ -157,7 +158,7 @@ def load_listings_imputed(config: dict, reviews_by_snap: Optional[dict] = None) 
     all_reviews = (pd.concat(reviews_by_snap.values(), ignore_index=True) if reviews_by_snap else None)
     imputed = impute_missing_prices(all_listings, all_reviews)
     # sau khi đã nội suy giá: listing đang hoạt động nhưng giá > Q3 + k*IQR -> không hoạt động
-    k = _kpi_params(config, "active_listing").get("price_outlier_iqr_k", 1.5)
+    k = _kpi_params(config, "active_listing").get("price_outlier_iqr_k", 3)
     imputed = flag_price_outliers(imputed, "_snap_key", k)
 
     return {
@@ -175,7 +176,7 @@ def _base_active(df: pd.DataFrame) -> pd.Series:
 def flag_price_outliers(df: pd.DataFrame, group_col: str, k: float = 1.5, min_priced: int = 8) -> pd.DataFrame:
     """Gắn cờ listing đang hoạt động nhưng giá(sau nội suy) > Q3 + k*IQR
     Ngưỡng tính riêng từng snapshot, chỉ trên listing đang hoạt động và có giá.
-    Mặc định k=1.5 (Q3 + 1.5*IQR); đổi qua config kpi.active_listing.params.price_outlier_iqr_k.
+    Mặc định k=3 (Q3 + 3*IQR); đổi qua config kpi.active_listing.params.price_outlier_iqr_k.
     Nếu snapshot có ít hơn min_priced listing có giá thì không đủ cơ sở -> không gắn cờ.
 
     Thêm 3 cột:
@@ -448,6 +449,417 @@ def compute_kpi_4(listings: dict, neighbourhoods: Optional[pd.DataFrame] = None,
     points = pd.concat(point_parts, ignore_index=True)
     return by_nb, by_area, points
 
+### KPI 5 - Tỷ lệ review tích cực theo khu vực
+SUBSCORE_COLS = {
+    "accuracy": "review_scores_accuracy",
+    "cleanliness": "review_scores_cleanliness",
+    "checkin": "review_scores_checkin",
+    "communication": "review_scores_communication",
+    "location": "review_scores_location",
+    "value": "review_scores_value",
+}
+
+# Khía cạnh LLM: tên -> (cột trong llm_labels.csv, nhãn tích cực, nhãn tiêu cực)
+LLM_ASPECTS = {
+    "equipment": ("assets_state_equipment", "equipped", "inadequate"),
+    "cleanliness": ("assets_state_cleanliness", "clean", "dirty"),
+    "description": ("accuracy_description", "as_described", "not_as_described"),
+    "responsiveness": ("communication_responsiveness", "helpful", "unresponsive"),
+    "transport": ("location_transport", "convenient", "need vehicle"),
+    "noise_safety": ("location_noise_safety", "quiet_&_safe", "loud"),
+}
+
+
+def _llm_labels_path(config: dict) -> Path:
+    """Đường dẫn file nhãn LLM: config['llm_labels_path'], <data_processed>/llm_labels.csv."""
+    p = config.get("llm_labels_path")
+    return Path(p) if p else Path(config["data_processed"]) / "llm_labels.csv"
+
+
+def load_llm_labels(config: dict) -> pd.DataFrame:
+    """Đọc nhãn LLM; chỉ giữ review phân loại thành công và có sentiment hợp lệ."""
+    path = _llm_labels_path(config)
+    if not path.is_file():
+        raise FileNotFoundError(f"Thiếu {path}. Hãy chạy bước LLM (run_pipeline.py) hoặc đặt llm_labels_path trong YAML.")
+    df = pd.read_csv(path, encoding="utf-8-sig")
+    keep = df["sentiment"].isin(["good", "bad", "neutral"])
+    if "_classification_status" in df.columns:
+        keep &= df["_classification_status"].eq("classified")
+    if "qa_valid" in df.columns:
+        keep &= df["qa_valid"].fillna(False).astype(bool)
+    df = df[keep].drop_duplicates("id").copy()
+    df["snapshot_date"] = pd.to_datetime(df["snapshot_date"]).dt.strftime("%Y-%m-%d")
+    return df
+
+
+def _geo_table(listings: dict, unknown: str) -> pd.DataFrame:
+    """listing_id -> neighbourhood, area (lấy bản ghi của snapshot mới nhất có listing đó)."""
+    parts = [df[["id", "neighbourhood_cleansed", "analysis_area"]] for _, df in sorted(listings.items())]
+    geo = pd.concat(parts, ignore_index=True).drop_duplicates("id", keep="last")
+    geo = geo.rename(columns={"id": "listing_id", "neighbourhood_cleansed": "neighbourhood", "analysis_area": "area"})
+    geo["neighbourhood"] = geo["neighbourhood"].fillna(unknown)
+    geo["area"] = geo["area"].fillna(unknown)
+    geo["listing_id"] = geo["listing_id"].astype("int64")
+    return geo
+
+
+def _wilson(k, n, z: float = 1.96):
+    """Khoảng tin cậy Wilson 95% cho tỷ lệ k/n ( n = 0 -> NaN)."""
+    k = np.asarray(k, dtype=float)
+    n = np.asarray(n, dtype=float)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        p = k / n
+        d = 1 + z ** 2 / n
+        c = (p + z ** 2 / (2 * n)) / d
+        h = z * np.sqrt(p * (1 - p) / n + z ** 2 / (4 * n ** 2)) / d
+    return c - h, c + h
+
+
+def _weighted_mean(df: pd.DataFrame, value_col: str, weight_col: str, by: str) -> pd.Series:
+    """Trung bình có trọng số theo nhóm; bỏ dòng thiếu giá trị hoặc trọng số <= 0."""
+    m = df[value_col].notna() & (df[weight_col] > 0)
+    tmp = df.loc[m, [by, value_col, weight_col]].copy()
+    tmp["_wx"] = tmp[value_col] * tmp[weight_col]
+    g = tmp.groupby(by)
+    return g["_wx"].sum() / g[weight_col].sum()
+
+
+def _score_table(df: pd.DataFrame, key: str, threshold: float) -> pd.DataFrame:
+    """Chỉ số dựa trên điểm số của listing (review_scores_*), trọng số = number_of_reviews."""
+    d = df.copy()
+    d["_w"] = d["number_of_reviews"].fillna(0).astype(float)
+    d["_rated"] = d["review_scores_rating"].notna()
+    d["_pos"] = d["review_scores_rating"] >= threshold          # NaN -> False
+    out = (d.groupby(key)
+           .agg(n_listings=("id", "nunique"),
+                n_rated=("_rated", "sum"),
+                n_score_positive=("_pos", "sum"),
+                n_reviews_total=("_w", "sum"))
+           .reset_index())
+    out["score_positive_rate"] = out["n_score_positive"] / out["n_rated"].replace(0, np.nan)
+    for name, col in {"rating": "review_scores_rating", **SUBSCORE_COLS}.items():
+        out[f"{name}_wavg"] = out[key].map(_weighted_mean(d.assign(**{col: pd.to_numeric(d[col], errors="coerce")}), col, "_w", key))
+    return out
+
+
+def _llm_table(lab: pd.DataFrame, key: str, min_n: int) -> pd.DataFrame:
+    """Tỷ lệ sentiment LLM theo khu vực + khoảng tin cậy Wilson."""
+    s = lab["sentiment"]
+    tmp = pd.DataFrame({key: lab[key], "good": s.eq("good"), "bad": s.eq("bad"), "neutral": s.eq("neutral")})
+    out = (tmp.groupby(key)
+           .agg(n_llm_reviews=("good", "size"), n_good=("good", "sum"), n_bad=("bad", "sum"), n_neutral=("neutral", "sum"))
+           .reset_index())
+    out["llm_positive_rate"] = out["n_good"] / out["n_llm_reviews"]
+    out["llm_negative_rate"] = out["n_bad"] / out["n_llm_reviews"]
+    out["llm_neutral_rate"] = out["n_neutral"] / out["n_llm_reviews"]
+    out["llm_positive_ci_low"], out["llm_positive_ci_high"] = _wilson(out["n_good"], out["n_llm_reviews"])
+    out["llm_low_sample"] = out["n_llm_reviews"] < min_n
+    return out
+
+
+def _aspect_table(lab: pd.DataFrame, snap: str) -> pd.DataFrame:
+    """Long-format: mỗi (khu vực, khía cạnh) -> số review khen/chê."""
+    rows = []
+    groups = [("Toàn thành phố", lab)] + list(lab.groupby("area"))
+    for area, g in groups:
+        n = len(g)
+        for aspect, (col, pos, neg) in LLM_ASPECTS.items():
+            if col not in g.columns:
+                continue
+            n_pos, n_neg = int((g[col] == pos).sum()), int((g[col] == neg).sum())
+            rows.append({
+                "snapshot": snap, "analysis_area": area, "aspect": aspect,
+                "n_llm_reviews": n, "n_positive": n_pos, "n_negative": n_neg,
+                "n_mentioned": n_pos + n_neg,
+                "negative_share": n_neg / (n_pos + n_neg) if (n_pos + n_neg) else np.nan,
+                "negative_per_100": n_neg / n * 100 if n else np.nan,
+                "positive_per_100": n_pos / n * 100 if n else np.nan,
+            })
+    return pd.DataFrame(rows)
+
+
+def compute_kpi_5(listings: dict, llm: pd.DataFrame, params: Optional[dict] = None) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """Return (by_neighbourhood, by_area, aspects).
+    Hai nhóm chỉ số, đặt cạnh nhau (không trộn thành 1 điểm để còn đối chiếu):
+      * Theo điểm số listing (mọi snapshot): rating_wavg (TB có trọng số number_of_reviews),
+        score_positive_rate (tỷ lệ listing có rating >= positive_rating_threshold), điểm thành phần *_wavg.
+      * Theo nội dung review (LLM): llm_positive_rate = số review 'good' / số review đã gán nhãn,
+        kèm khoảng tin cậy Wilson; llm_low_sample = True nếu n_llm_reviews < min_llm_reviews.
+    Lưu ý: nhãn LLM chỉ có cho mẫu review của nhóm (thường 1 snapshot) -> các snapshot còn lại
+    n_llm_reviews = 0 và các cột llm_* là NaN. Review của listing bị QA loại cũng bị loại khỏi phần LLM.
+    """
+    params = params or {}
+    thr = params.get("positive_rating_threshold", 4.5)
+    min_n = params.get("min_llm_reviews", 10)
+    unknown = params.get("unknown_label", "Không xác định")
+    need = ["id", "neighbourhood_cleansed", "analysis_area", "number_of_reviews", "review_scores_rating"] \
+        + list(SUBSCORE_COLS.values())
+
+    geo = _geo_table(listings, unknown)
+    lab_all = llm.merge(geo, on="listing_id", how="inner")
+    if len(lab_all) < len(llm):
+        logger.info("[KPI 5] Bỏ %d/%d review LLM vì listing không còn sau lọc QA", len(llm) - len(lab_all), len(llm))
+
+    nb_parts, area_parts, asp_parts = [], [], []
+    count_cols = ["n_llm_reviews", "n_good", "n_bad", "n_neutral"]
+    for snap in sorted(listings):
+        df = listings[snap].copy()
+        _need(df, need, "kpi_5")
+        df["neighbourhood"] = df["neighbourhood_cleansed"].fillna(unknown)
+        df["area"] = df["analysis_area"].fillna(unknown)
+        lab = lab_all[lab_all["snapshot_date"] == snap]
+
+        for key, parts in (("neighbourhood", nb_parts), ("area", area_parts)):
+            tbl = _score_table(df, key, thr).merge(_llm_table(lab, key, min_n), on=key, how="left")
+            tbl[count_cols] = tbl[count_cols].fillna(0).astype(int)
+            tbl["llm_low_sample"] = tbl["llm_low_sample"].astype("boolean").fillna(True).astype(bool)
+            tbl.insert(0, "snapshot", snap)
+            tbl["rating_threshold"] = thr
+            parts.append(tbl)
+
+        if len(lab):
+            asp_parts.append(_aspect_table(lab, snap))
+
+        # neighbourhood -> analysis_area (để lọc/tô màu theo vùng)
+        meta = df.groupby("neighbourhood")["area"].agg(_mode_or_nan)
+        nb_parts[-1]["analysis_area"] = nb_parts[-1]["neighbourhood"].map(meta)
+
+    by_nb = pd.concat(nb_parts, ignore_index=True)
+    by_area = pd.concat(area_parts, ignore_index=True).rename(columns={"area": "analysis_area"})
+    aspects = pd.concat(asp_parts, ignore_index=True) if asp_parts else pd.DataFrame(
+        columns=["snapshot", "analysis_area", "aspect", "n_llm_reviews", "n_positive", "n_negative", "n_mentioned", "negative_share", "negative_per_100", "positive_per_100"])
+    return by_nb, by_area, aspects
+
+
+### KPI 6 - Rủi ro xung đột dân cư và mất an ninh trật tự
+# Mẫu từ khóa phàn nàn. Ghi đè được qua config kpi.kpi_6.params.complaint_patterns.
+COMPLAINT_PATTERNS = {
+    "noise": r"\b(noisy|noise|noises|loud|loudly|racket|blaring|thin walls?|barking|nightclub)\b",
+    "party": r"\b(parties|partying|partied|drunk\w*|rowdy|rave (party|parties|music)|"
+             r"party (next|upstairs|downstairs|noise|music|all night|until|going)|"
+             r"(loud|big|wild|late|noisy) party|(throw|threw|throwing|had|having|hosting|host) (a |the )?party)\b",
+    "theft": r"\b(burgl\w+|break[- ]?in|broke into|robbed|robbery|stolen|stole(?! (our|my|his|her|their) hearts?)|theft|thie(f|ves)|"
+             r"mugg\w+|pickpocket\w*|hijack\w*)\b",
+    "unsafe": r"\b(unsafe|not (very |really |that )?safe|dangerous|sketchy|crime|gunshots?|shooting|gangs?|"
+              r"felt threatened)\b",
+    "police": r"\b((called|call|calling|involved|report(ed)? to|reporting to) (the )?(police|cops)|"
+              r"police (came|arrived|were called|raid\w*)|cops|saps)\b",
+}
+# Phủ định đứng trước từ khóa trong cùng mệnh đề (<= 40 ký tự, không vượt qua dấu câu / 'but', 'because'...):
+# 'no noise', 'not too loud', 'low crime', 'away from the noise', "didn't hear any street noise or internal noise".
+_NEGATION = re.compile(
+    r"(\b(no|not|never|without|nothing|zero|low|hardly|barely|neither|nor|(away|far|free) (from|of))\b|n['’]t\b)"
+    r"(?:(?!\b(?:but|however|although|though|because|except|when|while)\b)[^.!?;,]){0,40}$", re.I)
+_HOUSE_RULE = re.compile(
+    r"\bno (parties|party|events|gatherings)\b|quiet hours|\bhouse rules?\b|noise (policy|restriction)s?|"
+    r"respect (the )?neighbou?rs", re.I)
+
+PILLARS = ["complaint", "capacity", "turnover", "host", "service"]
+DEFAULT_RISK_WEIGHTS = {"complaint": 0.35, "capacity": 0.20, "turnover": 0.15, "host": 0.20, "service": 0.10}
+RESPONSE_TIME_RISK = {"within an hour": 0.0, "within a few hours": 0.33, "within a day": 0.67, "a few days or more": 1.0}
+
+
+def _has_unnegated(text: str, pat: re.Pattern) -> bool:
+    """True nếu có ít nhất một lần khớp không bị phủ định ngay phía trước."""
+    for m in pat.finditer(text):
+        if not _NEGATION.search(text[max(0, m.start() - 50):m.start()]):
+            return True
+    return False
+
+
+def flag_complaints(comments: pd.Series, patterns: Optional[dict] = None) -> pd.DataFrame:
+    """Cột bool c_<theme> cho từng review + c_any (có ít nhất một phàn nàn)."""
+    pats = {k: re.compile(v, re.I) for k, v in (patterns or COMPLAINT_PATTERNS).items()}
+    txt = comments.fillna("").astype(str)
+    out = pd.DataFrame(index=comments.index)
+    for theme, pat in pats.items():
+        out[f"c_{theme}"] = txt.map(lambda t, p=pat: _has_unnegated(t, p)).astype(bool)
+    out["c_any"] = out.any(axis=1)
+    return out
+
+
+def validate_noise_keywords(llm: pd.DataFrame, patterns: Optional[dict] = None) -> pd.DataFrame:
+    """Đối chiếu từ khóa 'noise' với nhãn LLM location_noise_safety == 'loud' trên mẫu đã gán nhãn."""
+    fl = flag_complaints(llm["comments"], patterns)
+    truth = llm["location_noise_safety"].eq("loud")
+    pred = fl["c_noise"]
+    tp, fp, fn = int((pred & truth).sum()), int((pred & ~truth).sum()), int((~pred & truth).sum())
+    return pd.DataFrame([{
+        "check": "keyword noise vs LLM loud", "n_reviews": len(llm),
+        "n_llm_loud": int(truth.sum()), "n_keyword_noise": int(pred.sum()),
+        "true_pos": tp, "false_pos": fp, "false_neg": fn,
+        "precision": tp / (tp + fp) if (tp + fp) else np.nan,
+        "recall": tp / (tp + fn) if (tp + fn) else np.nan,
+    }])
+
+
+def _num(df: pd.DataFrame, col: str) -> pd.Series:
+    if col not in df.columns:
+        return pd.Series(np.nan, index=df.index)
+    return pd.to_numeric(df[col], errors="coerce").astype(float)
+
+
+def _flag01(df: pd.DataFrame, col: str) -> pd.Series:
+    """Cột t/f hoặc bool -> 1.0/0.0; thiếu -> NaN."""
+    if col not in df.columns:
+        return pd.Series(np.nan, index=df.index)
+    m = df[col].astype(str).str.strip().str.lower().map({"t": 1.0, "true": 1.0, "1": 1.0, "f": 0.0, "false": 0.0, "0": 0.0})
+    return m.astype(float)
+
+
+def _scale(s: pd.Series, q: float = 0.95) -> pd.Series:
+    """Đưa biến số về 0-1: chia cho phân vị q (cắt ở 1) để ngoại lai không làm bẹp phần còn lại."""
+    s = pd.to_numeric(s, errors="coerce").astype(float)
+    hi = s.quantile(q)
+    if not (hi > 0):
+        hi = s.max()
+    return (s / hi).clip(0, 1) if (hi > 0) else s * 0.0
+
+
+def _mean_cols(cols: list, index) -> pd.Series:
+    """TB các thành phần 0-1 (bỏ cột toàn NaN hoặc hằng số vì không phân biệt được listing)."""
+    keep = [c for c in cols if c.notna().any() and c.nunique(dropna=True) > 1]
+    if not keep:
+        return pd.Series(np.nan, index=index)
+    return pd.concat(keep, axis=1).mean(axis=1, skipna=True)
+
+
+def _listing_pillars(df: pd.DataFrame, cbl: pd.DataFrame, params: dict, city: str) -> pd.DataFrame:
+    """5 trụ cột rủi ro (0-1, cao = rủi ro cao) cho từng listing của 1 snapshot."""
+    idx = df.index
+    thr_multi = params.get("multi_host_threshold", 3)
+    short_nights = params.get("short_stay_nights", 2)
+    prior_m = params.get("complaint_prior_strength", 5)
+
+    # 1. Phàn nàn trong review: n_phàn_nàn / (n_review + m). m "review ảo" không phàn nàn -> listing ít review
+    #    không bị đẩy điểm lên bởi 1 review lẻ; listing chưa có review = 0 (chưa có bằng chứng).
+    n_rev = df["id"].map(cbl["n_reviews"]).fillna(0)
+    n_cmp = df["id"].map(cbl["n_complaint"]).fillna(0)
+    complaint = _scale(n_cmp / (n_rev + prior_m))
+
+    # 2. Quy mô nhóm khách -> nguy cơ tiệc tùng
+    entire = (df["room_type"] == "Entire home/apt").astype(float)
+    capacity = _mean_cols([_scale(_num(df, "accommodates")), 
+                           _scale(_num(df, "bedrooms")), entire], idx)
+
+    # 3. Quay vòng khách / thuê ngắn ngày
+    short = (_num(df, "minimum_nights") <= short_nights).astype(float).where(_num(df, "minimum_nights").notna())
+    turnover = _mean_cols([short, _scale(_num(df, "number_of_reviews_l30d")),
+                           _scale(_num(df, "estimated_occupancy_l365d"))], idx)
+
+    # 4. Chủ nhà vắng mặt, quy mô quản lý, xác minh danh tính, nội quy
+    loc = df["host_location"].fillna("").astype(str) if "host_location" in df.columns else pd.Series("", index=idx)
+    absent = (~loc.str.contains(city, case=False, regex=False)).astype(float).where(loc.str.strip() != "")
+    multi = (_num(df, "calculated_host_listings_count") >= thr_multi).astype(float).where(
+        _num(df, "calculated_host_listings_count").notna())
+    no_license = (~_has_text(df["license"])).astype(float) if "license" in df.columns else pd.Series(np.nan, index=idx)
+    desc = df["description"].fillna("").astype(str) if "description" in df.columns else pd.Series("", index=idx)
+    no_rule = (~desc.map(lambda t: bool(_HOUSE_RULE.search(t)))).astype(float).where(desc.str.strip() != "")
+    host = _mean_cols([absent, multi, 1 - _flag01(df, "host_identity_verified"),
+                       1 - _flag01(df, "host_has_profile_pic"), _flag01(df, "instant_bookable"),
+                       no_license, no_rule], idx)
+
+    # 5. Chất lượng phản hồi / giao tiếp
+    resp_rate = (1 - _num(df, "host_response_rate") / 100).clip(0, 1)
+    resp_time = (df["host_response_time"].map(RESPONSE_TIME_RISK).astype(float)
+                 if "host_response_time" in df.columns else pd.Series(np.nan, index=idx))
+    service = _mean_cols([resp_rate, resp_time, _scale(5 - _num(df, "review_scores_communication")),
+                          _scale(5 - _num(df, "review_scores_checkin"))], idx)
+
+    return pd.DataFrame({"complaint": complaint, "capacity": capacity, "turnover": turnover, "host": host, "service": service})
+
+
+def _aggregate_risk(lst: pd.DataFrame, key: str, themes: list) -> pd.DataFrame:
+    agg = {"n_listings": ("id", "nunique"), "risk_mean": ("risk_score", "mean"),
+           "risk_median": ("risk_score", "median"), "n_high_risk": ("is_high_risk", "sum"),
+           "n_reviews_scanned": ("n_reviews", "sum"), "n_complaint_reviews": ("n_complaint", "sum"),
+           "latitude": ("latitude", "mean"), "longitude": ("longitude", "mean")}
+    agg.update({f"contrib_{p}": (f"contrib_{p}", "mean") for p in PILLARS})
+    agg.update({f"n_{t}": (f"n_{t}", "sum") for t in themes})
+    out = lst.groupby(key).agg(**agg).reset_index()
+    base = out["n_reviews_scanned"].replace(0, np.nan)
+    out["high_risk_share"] = out["n_high_risk"] / out["n_listings"]
+    out["complaint_rate"] = out["n_complaint_reviews"] / base
+    for t in themes:
+        out[f"rate_{t}"] = out[f"n_{t}"] / base
+    out["risk_rank"] = out["risk_mean"].rank(ascending=False, method="min")
+    return out
+
+
+def compute_kpi_6(listings: dict, reviews: dict, llm: Optional[pd.DataFrame] = None,
+                  params: Optional[dict] = None, city: str = "") -> tuple:
+    """Return (listing_risk, by_neighbourhood, by_area, complaints_by_year, keyword_validation).
+
+    risk_score (0-1) = trung bình có trọng số của 5 trụ cột (DEFAULT_RISK_WEIGHTS, đổi qua params.weights):
+      complaint 35% : tỷ lệ review có từ khóa ồn ào / tiệc tùng / trộm cắp / mất an ninh / công an (đã xử lý phủ định)
+      capacity  20% : số khách, số phòng ngủ, nhà nguyên căn   | turnover 15% : thuê ngắn ngày, review 30 ngày, lấp đầy
+      host      20% : chủ nhà vắng mặt, đa sở hữu, chưa xác minh, instant book, thiếu license, thiếu nội quy
+      service   10% : phản hồi chậm, điểm giao tiếp / nhận phòng thấp
+    Trụ cột thiếu dữ liệu ở 1 listing thì bỏ ra và chia lại trọng số. is_high_risk = top (1 - high_risk_quantile).
+    Đây là chỉ số tương đối trong từng snapshot (so listing với nhau), không phải xác suất xảy ra sự cố.
+    """
+    params = params or {}
+    weights = {**DEFAULT_RISK_WEIGHTS, **params.get("weights", {})}
+    high_q = params.get("high_risk_quantile", 0.9)
+    unknown = params.get("unknown_label", "Không xác định")
+    patterns = params.get("complaint_patterns")
+    need = ["id", "room_type", "neighbourhood_cleansed", "analysis_area", "latitude", "longitude"]
+    w = pd.Series(weights).reindex(PILLARS)
+
+    # Gắn cờ từ khóa một lần cho mỗi review duy nhất (review lặp lại ở nhiều snapshot)
+    rev_all = (pd.concat(reviews.values(), ignore_index=True)[["id", "listing_id", "date", "comments"]]
+               .drop_duplicates("id").reset_index(drop=True))
+    flags = flag_complaints(rev_all["comments"], patterns)
+    themes = [c[2:] for c in flags.columns if c != "c_any"]
+    rev_all = pd.concat([rev_all, flags], axis=1)
+
+    parts = []
+    for snap in sorted(listings):
+        df = listings[snap].reset_index(drop=True).copy()
+        _need(df, need, "kpi_6")
+        rv = rev_all[rev_all["id"].isin(reviews[snap]["id"])]
+        cbl = rv.groupby("listing_id").agg(
+            n_reviews=("id", "size"), n_complaint=("c_any", "sum"),
+            **{f"n_{t}": (f"c_{t}", "sum") for t in themes})
+
+        P = _listing_pillars(df, cbl, params, city)
+        avail = P.notna().mul(w, axis=1).sum(axis=1)
+        contrib = P.fillna(0).mul(w, axis=1).div(avail.replace(0, np.nan), axis=0)
+        risk = contrib.sum(axis=1).where(avail > 0)
+
+        out = pd.DataFrame({
+            "snapshot": snap, "id": df["id"],
+            "neighbourhood": df["neighbourhood_cleansed"].fillna(unknown),
+            "analysis_area": df["analysis_area"].fillna(unknown),
+            "latitude": df["latitude"], "longitude": df["longitude"],
+        })
+        for c in ["n_reviews", "n_complaint"] + [f"n_{t}" for t in themes]:
+            out[c] = df["id"].map(cbl[c]).fillna(0).astype(int)
+        for p in PILLARS:
+            out[f"score_{p}"] = P[p]
+            out[f"contrib_{p}"] = contrib[p]
+        out["risk_score"] = risk
+        out["is_high_risk"] = (risk >= risk.quantile(high_q)) & risk.notna()
+        parts.append(out)
+
+    lst = pd.concat(parts, ignore_index=True)
+    by_nb = pd.concat([_aggregate_risk(g, "neighbourhood", themes).assign(snapshot=s)
+                       for s, g in lst.groupby("snapshot")], ignore_index=True)
+    by_area = pd.concat([_aggregate_risk(g, "analysis_area", themes).assign(snapshot=s)
+                         for s, g in lst.groupby("snapshot")], ignore_index=True)
+    for t in (by_nb, by_area):
+        t.insert(0, "snapshot", t.pop("snapshot"))
+
+    # Xu hướng phàn nàn theo năm (review duy nhất của các listing còn lại sau QA)
+    ok = rev_all[rev_all["listing_id"].isin(lst["id"].unique()) & rev_all["date"].notna()].copy()
+    ok["year"] = ok["date"].dt.year
+    by_year = ok.groupby("year").agg(n_reviews=("id", "size"), **{f"n_{t}": (f"c_{t}", "sum") for t in themes},
+                                     n_any=("c_any", "sum")).reset_index()
+    for t in themes + ["any"]:
+        by_year[f"rate_{t}"] = by_year[f"n_{t}"] / by_year["n_reviews"]
+
+    validation = validate_noise_keywords(llm, patterns) if llm is not None and len(llm) else pd.DataFrame()
+    return lst, by_nb, by_area, by_year, validation
 
 def _load_neighbourhoods(config: dict) -> Optional[pd.DataFrame]:
     """Đọc gold/<snapshot>/neighbourhoods.parquet để tra neighbourhood_group."""
@@ -477,12 +889,16 @@ def main(config: dict) -> dict[str, pd.DataFrame]:
     listings = load_listings_imputed(config, reviews)
     calendars = load_all(config, "calendar", columns=CALENDAR_COLS)
     neighbourhoods = _load_neighbourhoods(config)
+    llm = load_llm_labels(config)
 
     kpi_1 = compute_kpi_1(listings, _kpi_params(config, "kpi_1"))
     kpi_2_daily, kpi_2_monthly = compute_kpi_2(calendars, listings, _kpi_params(config, "kpi_2"))
     kpi_3_summary, kpi_3_top_hosts = compute_kpi_3(listings, _kpi_params(config, "kpi_3"))
     kpi_4_nb, kpi_4_area, kpi_4_points = compute_kpi_4(listings, neighbourhoods, _kpi_params(config, "kpi_4"))
-
+    kpi_5_nb, kpi_5_area, kpi_5_aspects = compute_kpi_5(listings, llm, _kpi_params(config, "kpi_5"))
+    kpi_6_listings, kpi_6_nb, kpi_6_area, kpi_6_year, kpi_6_check = compute_kpi_6(
+        listings, reviews, llm, _kpi_params(config, "kpi_6"), config.get("city", ""))
+    
     outputs = {
         "kpi_1.csv": kpi_1,
         "kpi_2_daily.csv": kpi_2_daily,
@@ -492,6 +908,14 @@ def main(config: dict) -> dict[str, pd.DataFrame]:
         "kpi_4_by_neighbourhood.csv": kpi_4_nb,
         "kpi_4_by_area.csv": kpi_4_area,
         "kpi_4_points.csv": kpi_4_points,
+        "kpi_5_by_neighbourhood.csv": kpi_5_nb,
+        "kpi_5_by_area.csv": kpi_5_area,
+        "kpi_5_aspects.csv": kpi_5_aspects,
+        "kpi_6_listings.csv": kpi_6_listings,
+        "kpi_6_by_neighbourhood.csv": kpi_6_nb,
+        "kpi_6_by_area.csv": kpi_6_area,
+        "kpi_6_complaints_by_year.csv": kpi_6_year,
+        "kpi_6_keyword_check.csv": kpi_6_check,
     }
 
     logger.debug("[KPI] Ghi các tệp CSV vào %s", out_dir)

@@ -353,6 +353,7 @@ kpi:
   kpi_5:
     name: "Tỷ lệ review tích cực theo khu vực"
     description: "Đánh giá mức độ hài lòng của du khách theo điểm số và nội dung cảm xúc LLM"
+    params: {positive_rating_threshold: 4.5, min_llm_reviews: 10}
     tables:
       reviews:
         columns:
@@ -377,6 +378,9 @@ kpi:
   kpi_6:
     name: "Rủi ro xung đột dân cư và mất an ninh trật tự"
     description: "Phát hiện nguy cơ tiệc tùng, tiếng ồn, an ninh trật tự và căng thẳng với cộng đồng địa phương"
+    params:
+      weights: {complaint: 0.35, capacity: 0.20, turnover: 0.15, host: 0.20, service: 0.10}
+      high_risk_quantile: 0.9
     tables:
       reviews:
         columns:
