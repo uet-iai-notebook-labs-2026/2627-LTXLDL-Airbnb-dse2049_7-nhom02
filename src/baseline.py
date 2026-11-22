@@ -1,43 +1,11 @@
-"""
-baseline.py — Phương pháp đối chứng phân loại cảm xúc review KHÔNG dùng LLM.
-
-Cách hoạt động:
-  - Dùng từ khóa (keyword matching) để gắn nhãn sentiment và các khía cạnh
-    cho mỗi review trong llm_label.csv.
-  - Kết quả xuất ra: data/processed/baseline_labels.csv
-  - File này được dùng bởi evaluate.py để so sánh với nhãn LLM và nhãn tay.
-
-Phân cấp nhãn theo configs/city.yaml → llm.labels:
-  sentiment          : good | bad | neutral          (bắt buộc)
-  assets_state
-    equipment        : equipped | inadequate          (tùy chọn)
-    cleanliness      : clean | dirty                  (tùy chọn)
-    other (multi)    : spacious, comfy, stylish, modern, in_construction
-  accuracy
-    description      : as_described | not_as_described (tùy chọn)
-    availability     : unavailable                    (tùy chọn)
-  checkin (multi)    : quick, simple, last_min_changes
-  communication
-    welcome          : welcomed                       (tùy chọn)
-    responsiveness   : helpful | unresponsive         (tùy chọn)
-  location
-    transport        : convenient | need_vehicle      (tùy chọn)
-    scenery          : beautiful                      (tùy chọn)
-    noise_safety     : quiet_&_safe | loud            (tùy chọn)
-"""
-
 import re
 from pathlib import Path
 
 import pandas as pd
 
 
-# ---------------------------------------------------------------------------
-# Từ điển từ khoá cho từng nhãn
-# Mỗi nhãn ánh xạ tới một danh sách regex pattern (không phân biệt hoa thường)
-# ---------------------------------------------------------------------------
 KEYWORDS: dict[str, list[str]] = {
-    # --- Sentiment ---
+    #Sentiment 
     "good": [
         r"\bgreat\b", r"\bamazing\b", r"\bexcellent\b", r"\bwonderful\b",
         r"\bfantastic\b", r"\bperfect\b", r"\blove\b", r"\bloved\b",
@@ -54,7 +22,7 @@ KEYWORDS: dict[str, list[str]] = {
         r"\bdreadful\b", r"\bnightmar\b", r"\bwaste\b",
     ],
 
-    # --- Trang thiết bị ---
+    #Trang thiết bị
     "equipped": [
         r"\bwell.?equipped\b", r"\bfully equipped\b", r"\bequipped\b",
         r"\beverything (you|we) need\b", r"\ball amenities\b",
@@ -66,7 +34,7 @@ KEYWORDS: dict[str, list[str]] = {
         r"\bnot working\b", r"\bno wifi\b", r"\bno tv\b",
     ],
 
-    # --- Vệ sinh ---
+    #Vệ sinh
     "clean": [
         r"\bclean\b", r"\bspotless\b", r"\bimmaculate\b", r"\btidy\b",
         r"\bpristine\b",
@@ -76,7 +44,7 @@ KEYWORDS: dict[str, list[str]] = {
         r"\bstain\b", r"\bunclean\b", r"\bdusty\b", r"\bmold\b",
     ],
 
-    # --- Khía cạnh tài sản khác (multi_select) ---
+    #Khía cạnh tài sản khác
     "spacious": [
         r"\bspacious\b", r"\broomy\b", r"\blarge\b", r"\bplenty of space\b",
     ],
@@ -96,7 +64,7 @@ KEYWORDS: dict[str, list[str]] = {
         r"\bmaintenance work\b", r"\bpaint smell\b",
     ],
 
-    # --- Độ chính xác mô tả ---
+    #Độ chính xác mô tả
     "as_described": [
         r"\bas described\b", r"\bas advertised\b",
         r"\bjust as (in )?the (picture|photo|listing)\b",
@@ -107,13 +75,13 @@ KEYWORDS: dict[str, list[str]] = {
         r"\bdeceptive\b", r"\bmisleading\b", r"\bfalse advertis\b",
     ],
 
-    # --- Tình trạng có phòng ---
+    #Tình trạng có phòng
     "unavailable": [
         r"\bnot available\b", r"\bunavailable\b",
         r"\bcancell\b", r"\blast.minute cancel\b",
     ],
 
-    # --- Check-in (multi_select) ---
+    #Check-in
     "quick": [
         r"\bquick check.?in\b", r"\bseamless check.?in\b",
         r"\bquick to respond\b", r"\bfast response\b",
@@ -128,7 +96,7 @@ KEYWORDS: dict[str, list[str]] = {
         r"\bchanged at the last\b", r"\bshort notice\b",
     ],
 
-    # --- Giao tiếp chủ nhà ---
+    #Giao tiếp chủ nhà
     "welcomed": [
         r"\bwelcom\b", r"\bgreeted\b", r"\bhospitabl\b",
         r"\bwarm(ly)? (host|welcome|received)\b", r"\bfriendly host\b",
@@ -145,7 +113,7 @@ KEYWORDS: dict[str, list[str]] = {
         r"\bhard to reach\b", r"\bignored\b", r"\bzero response\b",
     ],
 
-    # --- Vị trí ---
+    #Vị trí
     "convenient": [
         r"\bconvenient\b", r"\bcentral(ly)?\b", r"\bclose to\b",
         r"\bwithin walking\b", r"\bwalkable\b", r"\bgreat location\b",
