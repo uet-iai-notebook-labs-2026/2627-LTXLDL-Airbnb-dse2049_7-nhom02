@@ -357,14 +357,17 @@ def mergeSilverFiles(silverFiles: Sequence[tuple[str, pd.DataFrame]]) -> pd.Data
         if INTERNAL_COLUMNS.intersection(dataFrame.columns):
             raise ValueError(f"Tệp silver đã chứa tên cột dành riêng: {normalizedPath}")
         rowPositions = list(range(len(dataFrame)))
-        rowIds = [
-            "r_" + hashlib.sha256(f"{normalizedPath}:{rowPosition}".encode("utf-8")).hexdigest()
-            for rowPosition in rowPositions
-        ]
-        if any(rowId in allRowIds for rowId in rowIds):
-            raise ValueError("Không thể tạo mã _row_id duy nhất từ đường dẫn silver")
+        
+        # 1. Lấy cột 'review_id' nếu có, nếu chưa có thì lấy cột 'id'
+        rid_col = "review_id" if "review_id" in dataFrame.columns else "id"
+        
+        # 2. Tạo mã băm ổn định theo id của review (cùng review ở 4 quý sẽ có cùng 1 mã)
+        rowIds = ["r_" + hashlib.sha256(str(rid).encode("utf-8")).hexdigest() for rid in dataFrame[rid_col]]
+    
         allRowIds.update(rowIds)
+        
         frame = dataFrame.copy()
+        frame["_row_id"] = rowIds
         frame["_row_id"] = rowIds
         frame["_source_path"] = normalizedPath
         frame["_source_row_position"] = rowPositions
@@ -439,7 +442,7 @@ def processReviews(
     _validateInstructionSection(llmConfig)
     schemaFingerprint = _schemaFingerprint(jsonSchema)
     geminiSchema = _adaptGeminiSchema(jsonSchema)
-    outputFile = Path(outputPath) if outputPath is not None else _projectRoot() / "data" / "silver" / "llm_label.jsonl"
+    outputFile = Path(outputPath) if outputPath is not None else _projectRoot() / "data" / "processed" / "llm_cache.jsonl"
     errorFile = outputFile.with_name("llm_label_errors.jsonl")
     outputFile.parent.mkdir(parents=True, exist_ok=True)
     _ensureJsonlLineBoundary(outputFile)
@@ -523,6 +526,7 @@ def processReviews(
                     completedIds.add(rowId)
                     successful += 1
                     lastError = None
+                    time.sleep(4)  
                     break
                 except ValidationError as error:
                     lastError = error
@@ -746,6 +750,7 @@ def exportReviews(
     outputColumns = labelColumns + [statusColumn]
     goldRoot.mkdir(parents=True, exist_ok=True)
     updatedPaths: list[Path] = []
+    allGoldFrames: list[pd.DataFrame] = [] 
 
     for sourcePath, sourceRows in dataFrame.groupby("_source_path", sort=True, dropna=False):
         relativePath = Path(str(sourcePath))
@@ -792,7 +797,16 @@ def exportReviews(
         updatedData = updatedData.drop(columns=temporaryKeys + [orderColumn])
         updatedData.to_csv(goldPath, encoding="utf-8", index=False)
         updatedPaths.append(goldPath)
-
+        allGoldFrames.append(updatedData)  
+    
+    if allGoldFrames:
+        summaryPath = goldRoot.parent / "llm_labels.csv"
+        combinedDf = pd.concat(allGoldFrames, ignore_index=True)
+        if "review_id" in combinedDf.columns:
+            combinedDf = combinedDf.drop_duplicates(subset=["review_id"]).reset_index(drop=True)
+        combinedDf.to_csv(summaryPath, encoding="utf-8-sig", index=False)
+        print(f"-> Đã xuất tệp nhãn LLM tổng hợp vào: {summaryPath}")
+        updatedPaths.append(summaryPath)
     return updatedPaths
 
 
@@ -815,7 +829,7 @@ def llmMain() -> list[Path]:
         f"thất bại={stats['failed']}, tổng số={stats['total']}"
     )
     outputDataFrame = readAndFlattenJsonl(stats["output_path"], mergedDataFrame, yamlConfig)
-    return exportReviews(outputDataFrame)
+    return exportReviews(outputDataFrame, sourceColumns)
 
 
 if __name__ == "__main__":
