@@ -157,9 +157,6 @@ def load_listings_imputed(config: dict, reviews_by_snap: Optional[dict] = None) 
     all_listings = pd.concat(frames, ignore_index=True)
     all_reviews = (pd.concat(reviews_by_snap.values(), ignore_index=True) if reviews_by_snap else None)
     imputed = impute_missing_prices(all_listings, all_reviews)
-    # sau khi đã nội suy giá: listing đang hoạt động nhưng giá > Q3 + k*IQR -> không hoạt động
-    k = _kpi_params(config, "active_listing").get("price_outlier_iqr_k", 3)
-    imputed = flag_price_outliers(imputed, "_snap_key", k)
 
     return {
         snap: grp.drop(columns=["_snap_key"]).reset_index(drop=True)
@@ -167,41 +164,11 @@ def load_listings_imputed(config: dict, reviews_by_snap: Optional[dict] = None) 
     }
 
 ### KPI 1 - Tốc độ tăng trưởng số listing
-def _base_active(df: pd.DataFrame) -> pd.Series:
-    """Hoạt động theo lịch/review: còn mở lịch & (còn ngày trống | có review 12 tháng gần đây)."""
+def _active_mask(df: pd.DataFrame) -> pd.Series:
+    """Listing đang hoạt động: còn mở lịch & (còn ngày trống | có review 12 tháng gần đây)."""
     avail = df["availability_365"].fillna(0) > 0
     recent = df["number_of_reviews_ltm"].fillna(0) > 0
     return df["has_availability"] & (avail | recent)
-
-def flag_price_outliers(df: pd.DataFrame, group_col: str, k: float = 1.5, min_priced: int = 8) -> pd.DataFrame:
-    """Gắn cờ listing đang hoạt động nhưng giá(sau nội suy) > Q3 + k*IQR
-    Ngưỡng tính riêng từng snapshot, chỉ trên listing đang hoạt động và có giá.
-    Mặc định k=3 (Q3 + 3*IQR); đổi qua config kpi.active_listing.params.price_outlier_iqr_k.
-    Nếu snapshot có ít hơn min_priced listing có giá thì không đủ cơ sở -> không gắn cờ.
-
-    Thêm 3 cột:
-      price_outlier           : True -> không hoạt động vì giá vượt ngưỡng
-      price_outlier_threshold : ngưỡng của snapshot (Nan nếu không đủ dữ liệu)
-      is_active               : định nghĩa hoạt động dùng chung cho mọi KPI (_base_active và không bị cờ giá)
-    Listing hoạt động nhưng thiếu giá (nội suy -> NaN) không bị cờ: không đủ cơ sở để kết luận.
-    """
-    df = df.copy()
-    base = _base_active(df).astype(bool)
-    g = df["price"].where(base).groupby(df[group_col])
-    q1 = g.transform(lambda s: s.quantile(0.25))
-    q3 = g.transform(lambda s: s.quantile(0.75))
-    thr = (q3 + k * (q3 - q1)).where(g.transform("count") >= min_priced)
-    df["price_outlier_threshold"] = thr
-    df["price_outlier"] = (base & (df["price"] > thr)).astype(bool)   # thr NaN -> so sánh False
-    df["is_active"] = base & ~df["price_outlier"]
-    return df
-
-
-def _active_mask(df: pd.DataFrame) -> pd.Series:
-    """Listing đang hoạt động = _base_active - price_outlier
-    (cờ do load_listings_imputed gắn; chưa có thì chỉ dùng _base_active)."""
-    base = _base_active(df)
-    return base & ~df["price_outlier"] if "price_outlier" in df.columns else base
 
 def compute_kpi_1(listings: dict, params: Optional[dict] = None) -> pd.DataFrame:
     """So sánh với snapshot liền trước.
