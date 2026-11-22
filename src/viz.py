@@ -16,6 +16,9 @@ import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
 from matplotlib.ticker import FuncFormatter
 import pandas as pd
+import logging
+
+logger = logging.getLogger(__name__)
 
 # Giao diện chung 
 C_MAIN = "#1f5f8b"
@@ -79,7 +82,7 @@ def _save(fig, out_dir: Path, name: str) -> Path:
     path = out_dir / name
     fig.savefig(path, dpi=DPI, bbox_inches="tight")
     plt.close(fig)
-    print(f"- Đã lưu {path}")
+    logger.debug("[Biểu đồ] Đã lưu %s", path)
     return path
 
 
@@ -359,7 +362,7 @@ EXPECTED_FIGURES = {
 def main(config: dict) -> list:
     in_dir = Path(config["data_processed"])
     out_dir = Path(config.get("figures_dir", "figures"))
-    print(f"Vẽ biểu đồ từ {in_dir} -> {out_dir}")
+    logger.debug("[Biểu đồ] Đọc CSV từ %s và lưu hình vào %s", in_dir, out_dir)
 
     saved = []
 
@@ -397,7 +400,6 @@ def main(config: dict) -> list:
             + ", ".join(invalid_files)
         )
 
-    print(f"Đã tạo thành công {len(saved)} hình.")
     return saved
 
 if __name__ == "__main__":
