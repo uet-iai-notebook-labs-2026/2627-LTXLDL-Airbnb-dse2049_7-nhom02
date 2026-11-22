@@ -3,6 +3,9 @@ from pathlib import Path
 from typing import Optional
 import numpy as np
 import pandas as pd
+import logging
+
+logger = logging.getLogger(__name__)
 
 CALENDAR_COLS = [
     "listing_id", "date", "available", "minimum_nights",
@@ -453,7 +456,10 @@ def _load_neighbourhoods(config: dict) -> Optional[pd.DataFrame]:
             return load_table(config, snap, "neighbourhoods")
         except FileNotFoundError:
             continue
-    warnings.warn("kpi_4: không thấy neighbourhoods.parquet, bỏ qua tra neighbourhood_group")
+    logger.warning(
+        "[KPI 4] Thiếu neighbourhoods.parquet. "
+        "Tiếp tục tính với thông tin nhóm khu vực có sẵn trong bảng listing."
+    )
     return None
 
 def _kpi_params(config: dict, key: str) -> dict:
@@ -466,13 +472,12 @@ def main(config: dict) -> dict[str, pd.DataFrame]:
     out_dir = Path(config["data_processed"])
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    print("1. Đọc dữ liệu reviews, listings (có nội suy giá) và calendars")
+    logger.debug("[KPI] Đọc dữ liệu Gold và nội suy giá listing")
     reviews = load_all(config, "review", columns=REVIEW_COLS)
     listings = load_listings_imputed(config, reviews)
     calendars = load_all(config, "calendar", columns=CALENDAR_COLS)
     neighbourhoods = _load_neighbourhoods(config)
 
-    print("2. Tính toán KPI")
     kpi_1 = compute_kpi_1(listings, _kpi_params(config, "kpi_1"))
     kpi_2_daily, kpi_2_monthly = compute_kpi_2(calendars, listings, _kpi_params(config, "kpi_2"))
     kpi_3_summary, kpi_3_top_hosts = compute_kpi_3(listings, _kpi_params(config, "kpi_3"))
@@ -489,11 +494,11 @@ def main(config: dict) -> dict[str, pd.DataFrame]:
         "kpi_4_points.csv": kpi_4_points,
     }
 
-    print(f"3. Xuất file CSV vào {out_dir}")
+    logger.debug("[KPI] Ghi các tệp CSV vào %s", out_dir)
     for filename, df in outputs.items():
         path = out_dir / filename
         df.to_csv(path, index=False, encoding="utf-8-sig")
-        print(f"   - Đã lưu {path} ({len(df)} dòng)")
+        logger.debug("[KPI] Đã lưu %s · %d dòng", path, len(df))
 
     return outputs
 

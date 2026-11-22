@@ -2,8 +2,10 @@ import pandas as pd
 import numpy as np
 import json
 import yaml
+import logging
 from pathlib import Path
 
+logger = logging.getLogger(__name__)
 
 def load_silver_file(config: dict, force_reload: bool = False) -> None:
     """
@@ -47,7 +49,7 @@ def load_silver_file(config: dict, force_reload: bool = False) -> None:
 
             if (t_listing_path.exists() and t_review_path.exists() and 
                 g_label_path.exists() and l_label_path.exists()):
-                print("Tải dữ liệu guide từ cache...")
+                logger.debug("[QA][Silver] Dùng lại dữ liệu hướng dẫn từ %s", cache_path)
                 target_listing_df = pd.read_csv(t_listing_path)
                 target_review_df = pd.read_csv(t_review_path)
                 golden_label_df = pd.read_csv(g_label_path)
@@ -60,9 +62,9 @@ def load_silver_file(config: dict, force_reload: bool = False) -> None:
                         'llm':        set(llm_label_df['review_id'])
                     }
 
-        print(f"Đang đọc file hướng dẫn từ {guide_file_path}...")
+        logger.debug("[QA][Silver] Đọc tệp hướng dẫn %s", guide_file_path)
         with pd.ExcelFile(guide_file_path, engine = 'openpyxl') as xlsx:
-            print(f"Đang đọc các sheet trong file excel: {xlsx.sheet_names}")
+            logger.debug("[QA][Silver] Các sheet trong tệp hướng dẫn: %s", xlsx.sheet_names)
             raw_listing_df = xlsx.parse('Listing')
             raw_review_df = xlsx.parse('Review')
         
@@ -80,7 +82,7 @@ def load_silver_file(config: dict, force_reload: bool = False) -> None:
             target_review_df.to_csv(t_review_path, encoding = 'utf-8', index=False)
             golden_label_df.to_csv(g_label_path, encoding = 'utf-8', index=False)
             llm_label_df.to_csv(l_label_path, encoding = 'utf-8', index=False)
-            print("Đã lưu dữ liệu guide vào cache.")
+            logger.debug("[QA][Silver] Đã lưu dữ liệu hướng dẫn vào %s", cache_path)
 
         return {
             'listing_df': target_listing_df,
@@ -161,7 +163,7 @@ def load_silver_file(config: dict, force_reload: bool = False) -> None:
     data_root = config['data_root']
 
     # Lọc theo yêu cầu guide file
-    print("Đang lọc dữ liệu theo yêu cầu guide file...")
+    logger.info("[QA][Silver] Chuẩn bị dữ liệu cho %d snapshot", len(snapshots))
 
     output_path = Path(data_processed_path) / 'silver'
     output_path.mkdir(parents=True, exist_ok=True)
@@ -174,20 +176,20 @@ def load_silver_file(config: dict, force_reload: bool = False) -> None:
 
     # lọc dữ liệu cho từng snapshot
     for snapshot in snapshots:
-        print("==================================================")
-        print(f"Xử lý snapshot (lọc dữ liệu theo mẫu): {snapshot}")
         snapshot_file_path = Path(output_path) / snapshot
 
         # Skip nếu file đã tồn tại
         if all((snapshot_file_path / file).exists() for file in required_files) and not force_reload:
-            print(f"Skip {snapshot_file_path} (đã tồn tại).")
+            logger.debug("[QA][Silver] Dùng lại dữ liệu của snapshot %s", snapshot)
             continue
 
         snapshot_file_path.mkdir(parents=True, exist_ok=True)
         raw_data_dir = Path(data_root) / snapshot
 
-        print(f"Thư mục raw: {raw_data_dir}")
-        print(f"Thư mục xuất: {snapshot_file_path}")
+        logger.debug(
+            "[QA][Silver] Snapshot %s · đọc từ %s · ghi vào %s",
+            snapshot, raw_data_dir, snapshot_file_path,
+        )
         
         snapshot_dfs = filter_snapshot_data(
             raw_data_dir, valid_ids
@@ -202,8 +204,11 @@ def load_silver_file(config: dict, force_reload: bool = False) -> None:
                 # Các bảng lớn (listing, calendar, review) lưu parquet 
                 file_name = f"{name}.parquet"
                 df.to_parquet(snapshot_file_path / file_name, index=False)
-            
-            print(f"Đã lưu {file_name} ({len(df)} dòng) vào {snapshot_file_path / file_name}")
+
+            logger.debug(
+                "[QA][Silver] Đã lưu %s · %d dòng",
+                snapshot_file_path / file_name, len(df),
+            )
 
 
 def clean_listing_df(df: pd.DataFrame, snapshot_date: str, name: str = 'listing') -> pd.DataFrame:
@@ -217,7 +222,6 @@ def clean_listing_df(df: pd.DataFrame, snapshot_date: str, name: str = 'listing'
     Trả về:
         pd.DataFrame: Bảng listings đã làm sạch hoàn chỉnh, sẵn sàng cho tầng Gold.
     """
-    print("Đang xử lý bảng listing...")
     df = df.copy()
 
     df['listing_id'] = pd.to_numeric(df['id'], errors='coerce').astype('Int64')
@@ -290,7 +294,10 @@ def clean_listing_df(df: pd.DataFrame, snapshot_date: str, name: str = 'listing'
     df['qa_valid'] = True
     df['qa_flags'] = ""
 
-    print(f"Bảng {name} {snapshot_date} đã sẵn sàng cho phân tích")
+    logger.debug(
+        "[QA][Gold] Snapshot %s · đã chuẩn hóa bảng %s · %d dòng",
+        snapshot_date, name, len(df),
+    )
     return df
 
 
@@ -305,7 +312,6 @@ def clean_calendar_df(df: pd.DataFrame, snapshot_date: str, name: str = 'calenda
     Trả về:
         pd.DataFrame: Bảng calendar đã làm sạch và khử trùng, sẵn sàng cho tầng Gold.
     """
-    print('Đang xử lý bảng calendar...')
 
     df = df.copy()
     df['listing_id'] = pd.to_numeric(df['listing_id'], errors = 'coerce').astype('Int64')
@@ -320,7 +326,10 @@ def clean_calendar_df(df: pd.DataFrame, snapshot_date: str, name: str = 'calenda
     df['qa_valid'] = True
     df['qa_flags'] = ""
 
-    print(f"Bảng {name} {snapshot_date} đã sẵn sàng cho phân tích")
+    logger.debug(
+        "[QA][Gold] Snapshot %s · đã chuẩn hóa bảng %s · %d dòng",
+        snapshot_date, name, len(df),
+    )
     return df
 
 
@@ -336,7 +345,6 @@ def clean_reviews_df(df: pd.DataFrame, snapshot_date: str, name: str) -> pd.Data
     Trả về:
         pd.DataFrame: Bảng review đã làm sạch văn bản, sẵn sàng cho phân loại và tầng Gold.
     """
-    print(f"Đang xử lý bảng {name}")
 
     df = df.copy()
     df['id'] = pd.to_numeric(df['id'], errors='coerce').astype('Int64')
@@ -353,7 +361,10 @@ def clean_reviews_df(df: pd.DataFrame, snapshot_date: str, name: str) -> pd.Data
     df['qa_valid'] = True
     df['qa_flags'] = ""
 
-    print(f"Bảng {name} {snapshot_date} đã sẵn sàng cho phân tích")
+    logger.debug(
+        "[QA][Gold] Snapshot %s · đã chuẩn hóa bảng %s · %d dòng",
+        snapshot_date, name, len(df),
+    )
     return df
 
 
@@ -377,9 +388,9 @@ def cleaning_data(config: dict, force_reload: bool = True) -> None:
     seen_keys = set()
     city_name = config.get('city', 'Unknown')
 
+    logger.info("[QA][Gold] Làm sạch dữ liệu cho %d snapshot", len(snapshots))
     for snapshot in reversed(snapshots):
-        print('='*50)
-        print(f"Đang làm sạch dữ liệu snapshot: {snapshot}")
+        logger.debug("[QA][Gold] Xử lý snapshot %s", snapshot)
 
         raw_data_dir = Path(data_root) / snapshot
         snapshot_silver_path = Path(data_processed_path) / 'silver' / snapshot
@@ -388,7 +399,7 @@ def cleaning_data(config: dict, force_reload: bool = True) -> None:
 
         # Kiểm tra file đã tồn tại chưa
         if all((snapshot_gold_path / file).exists() for file in required_files) and not force_reload:
-            print(f"Skip {snapshot} (đã tồn tại)")
+            logger.debug("[QA][Gold] Dùng lại dữ liệu của snapshot %s", snapshot)
             continue
 
         # Tải file neighbourhoods.geojson
@@ -396,7 +407,7 @@ def cleaning_data(config: dict, force_reload: bool = True) -> None:
         out_path_geojson = snapshot_gold_path / 'neighbourhoods.parquet'
 
         if not geojson_path.exists():
-            print(f"Không tìm thấy file geojson: {geojson_path}")
+            logger.warning("[QA][Gold] Bỏ qua snapshot %s vì thiếu %s", snapshot, geojson_path)
             continue
 
         with open(geojson_path, 'r', encoding='utf-8') as f:
@@ -413,7 +424,7 @@ def cleaning_data(config: dict, force_reload: bool = True) -> None:
 
         df_nh.to_parquet(out_path_geojson, index=False)
 
-        print(f"-> Đã trích xuất {len(df_nh)} phường vào: {out_path_geojson}")
+        logger.debug("[QA][Gold] Đã lưu %d phường vào %s", len(df_nh), out_path_geojson)
 
         # Lọc các bảng listing, review, calendar, handle_label
         listing_path = snapshot_silver_path / 'listing.parquet'
@@ -615,7 +626,7 @@ def export_qa_report(config: dict, qa_rules: dict):
     report_path = Path("reports") / "qa_report.csv"
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_df.to_csv(report_path, index=False, encoding='utf-8-sig')
-    print(f"-> Đã xuất báo cáo QA: {report_path}")
+    logger.debug("[QA] Đã ghi %d dòng báo cáo vào %s", len(report_df), report_path)
     return report_df
 
 def main(config):
