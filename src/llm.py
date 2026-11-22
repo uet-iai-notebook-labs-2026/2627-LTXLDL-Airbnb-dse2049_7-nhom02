@@ -21,6 +21,7 @@ load_dotenv()
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
 SUPPORTED_SELECTIONS = {"exactly_one", "zero_or_one", "multi_select"}
 LEAF_KEYS = {"selection", "allowed_values", "required"}
+INTERNAL_COLUMNS = {"_row_id", "_source_path", "_source_row_position"}
 
 
 def _projectRoot() -> Path:
@@ -308,9 +309,9 @@ def _buildPrompt(reviewText: str, llmConfig: Mapping[str, Any]) -> str:
     )
 
 
-def readGoldFiles(goldDir: str | Path | None = None) -> list[tuple[str, pd.DataFrame]]:
-    """Đọc mọi tệp llm_label.csv và lưu đường dẫn tương đối nguồn"""
-    searchDir = Path(goldDir) if goldDir is not None else _projectRoot() / "data" / "processed" / "gold"
+def readSilverFiles(silverDir: str | Path | None = None) -> list[tuple[str, pd.DataFrame]]:
+    """Đọc mọi tệp llm_label.csv trong silver và lưu đường dẫn tương đối"""
+    searchDir = Path(silverDir) if silverDir is not None else _projectRoot() / "data" / "processed" / "silver"
     searchDir = searchDir.resolve()
     if not searchDir.exists():
         return []
@@ -338,28 +339,35 @@ def readGoldFiles(goldDir: str | Path | None = None) -> list[tuple[str, pd.DataF
     return loadedFiles
 
 
-def mergeGoldFiles(goldFiles: Sequence[tuple[str, pd.DataFrame]]) -> pd.DataFrame:
-    """Nối các bảng theo tên cột và tạo mã nội bộ ổn định"""
-    if not goldFiles:
-        return pd.DataFrame(columns=["_row_id"])
-    if any(not isinstance(dataFrame, pd.DataFrame) for _, dataFrame in goldFiles):
-        raise TypeError("Mỗi tệp nguồn phải được tải thành pandas DataFrame")
-    if any("_row_id" in dataFrame.columns for _, dataFrame in goldFiles):
-        raise ValueError("Tệp nguồn đã có cột _row_id dành riêng cho mã nội bộ")
+def mergeSilverFiles(silverFiles: Sequence[tuple[str, pd.DataFrame]]) -> pd.DataFrame:
+    """Nối các bảng silver và thêm mã cùng thông tin nguồn ổn định"""
+    if not silverFiles:
+        return pd.DataFrame(columns=["_row_id", "_source_path", "_source_row_position"])
+    if any(not isinstance(dataFrame, pd.DataFrame) for _, dataFrame in silverFiles):
+        raise TypeError("Mỗi tệp silver phải được tải thành pandas DataFrame")
 
     frames: list[pd.DataFrame] = []
     allRowIds: set[str] = set()
-    for sourcePath, dataFrame in goldFiles:
+    seenSourcePaths: set[str] = set()
+    for sourcePath, dataFrame in silverFiles:
         normalizedPath = Path(str(sourcePath).replace("\\", "/")).as_posix()
+        if normalizedPath in seenSourcePaths:
+            raise ValueError(f"Đường dẫn silver bị lặp: {normalizedPath}")
+        seenSourcePaths.add(normalizedPath)
+        if INTERNAL_COLUMNS.intersection(dataFrame.columns):
+            raise ValueError(f"Tệp silver đã chứa tên cột dành riêng: {normalizedPath}")
+        rowPositions = list(range(len(dataFrame)))
         rowIds = [
             "r_" + hashlib.sha256(f"{normalizedPath}:{rowPosition}".encode("utf-8")).hexdigest()
-            for rowPosition in range(len(dataFrame))
+            for rowPosition in rowPositions
         ]
         if any(rowId in allRowIds for rowId in rowIds):
-            raise ValueError("Đường dẫn nguồn phải duy nhất để tạo mã _row_id ổn định")
+            raise ValueError("Không thể tạo mã _row_id duy nhất từ đường dẫn silver")
         allRowIds.update(rowIds)
         frame = dataFrame.copy()
-        frame.insert(len(frame.columns), "_row_id", rowIds)
+        frame["_row_id"] = rowIds
+        frame["_source_path"] = normalizedPath
+        frame["_source_row_position"] = rowPositions
         frames.append(frame)
     return pd.concat(frames, ignore_index=True, sort=False)
 
@@ -570,6 +578,17 @@ def _uniqueColumnName(candidate: str, occupied: set[str], generated: set[str]) -
     return outputName
 
 
+def _classificationStatusColumn(sourceColumns: set[str]) -> str:
+    """Tìm tên cột trạng thái không trùng với dữ liệu silver gốc"""
+    candidate = "_classification_status"
+    if candidate not in sourceColumns:
+        return candidate
+    candidate = "llm_classification_status"
+    while candidate in sourceColumns:
+        candidate = f"llm_{candidate}"
+    return candidate
+
+
 def _ensureJsonlLineBoundary(jsonlPath: Path) -> None:
     """Đảm bảo mỗi bản ghi JSONL mới bắt đầu trên một dòng mới"""
     if not jsonlPath.is_file() or jsonlPath.stat().st_size == 0:
@@ -639,9 +658,10 @@ def readAndFlattenJsonl(
         for rowId in originalIds
     ]
     flattened = mergedDataFrame.drop(columns=["_row_id"]).copy()
+    sourceColumns = set(flattened.columns).difference(INTERNAL_COLUMNS)
     occupiedColumns = set(map(str, flattened.columns))
     generatedColumns: set[str] = set()
-    statusColumn = _uniqueColumnName("_classification_status", occupiedColumns, generatedColumns)
+    statusColumn = _classificationStatusColumn(sourceColumns)
     flattened[statusColumn] = statusValues
     generatedColumns.add(statusColumn)
 
@@ -677,30 +697,122 @@ def readAndFlattenJsonl(
     return flattened
 
 
-def exportReviews(dataFrame: pd.DataFrame, outputPath: str | Path | None = None) -> Path:
-    """Xuất bảng đánh giá và nhãn thành CSV UTF-8"""
-    exportPath = Path(outputPath) if outputPath is not None else _projectRoot() / "data" / "silver" / "labelled_reviews.csv"
-    exportPath.parent.mkdir(parents=True, exist_ok=True)
-    dataFrame.to_csv(exportPath, encoding="utf-8", index=False)
-    return exportPath
+def _findReviewKey(sourceData: pd.DataFrame, goldData: pd.DataFrame) -> list[str]:
+    """Tìm khóa đánh giá duy nhất có trong cả silver và gold"""
+    candidateKeys = [("id",), ("review_id",), ("listing_id", "id"), ("listing_id", "review_id")]
+    for keyColumns in candidateKeys:
+        if not all(column in sourceData.columns and column in goldData.columns for column in keyColumns):
+            continue
+        sourceKeys = sourceData[list(keyColumns)]
+        goldKeys = goldData[list(keyColumns)]
+        if sourceKeys.isna().any().any() or goldKeys.isna().any().any():
+            continue
+        if sourceKeys.duplicated().any() or goldKeys.duplicated().any():
+            continue
+        return list(keyColumns)
+    raise ValueError("Không tìm thấy khóa đánh giá duy nhất, không rỗng và dùng chung giữa silver với gold")
 
 
-def llmMain() -> Path:
-    """Chạy toàn bộ quy trình phân loại và xuất dữ liệu"""
-    goldFiles = readGoldFiles()
-    if not goldFiles:
+def _normalizeKeyValue(value: Any) -> str | None:
+    """Chuẩn hóa giá trị khóa để so sánh CSV có kiểu dữ liệu khác nhau"""
+    if pd.isna(value):
+        return None
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value).strip()
+
+
+def exportReviews(
+    dataFrame: pd.DataFrame,
+    sourceColumns: Sequence[str],
+    goldDir: str | Path | None = None,
+) -> list[Path]:
+    """Thêm các cột phân loại vào từng tệp gold tương ứng"""
+    if "_source_path" not in dataFrame.columns:
+        raise ValueError("DataFrame phân loại thiếu đường dẫn tệp silver nguồn")
+    goldRoot = Path(goldDir) if goldDir is not None else _projectRoot() / "data" / "processed" / "gold"
+    goldRoot = goldRoot.resolve()
+    originalColumns = set(map(str, sourceColumns))
+    statusColumn = _classificationStatusColumn(originalColumns)
+    if statusColumn not in dataFrame.columns:
+        raise ValueError("DataFrame phân loại thiếu cột trạng thái")
+
+    excludedColumns = originalColumns | INTERNAL_COLUMNS | {statusColumn}
+    labelColumns = [str(column) for column in dataFrame.columns if str(column) not in excludedColumns]
+    if not labelColumns:
+        raise ValueError("DataFrame phân loại không có cột nhãn để ghi vào gold")
+    outputColumns = labelColumns + [statusColumn]
+    goldRoot.mkdir(parents=True, exist_ok=True)
+    updatedPaths: list[Path] = []
+
+    for sourcePath, sourceRows in dataFrame.groupby("_source_path", sort=True, dropna=False):
+        relativePath = Path(str(sourcePath))
+        if relativePath.is_absolute() or ".." in relativePath.parts or relativePath.name != "llm_label.csv":
+            raise ValueError(f"Đường dẫn tệp silver không hợp lệ: {sourcePath}")
+        goldPath = (goldRoot / relativePath).resolve()
+        if not goldPath.is_relative_to(goldRoot):
+            raise ValueError(f"Đường dẫn đích nằm ngoài thư mục gold: {sourcePath}")
+        if not goldPath.is_file():
+            raise FileNotFoundError(f"Không tìm thấy tệp gold tương ứng với silver: {goldPath}")
+
+        goldData = pd.read_csv(goldPath, encoding="utf-8-sig")
+        keyColumns = _findReviewKey(sourceRows, goldData)
+        goldOutput = goldData.drop(
+            columns=[column for column in outputColumns if column in goldData.columns]
+        ).copy()
+        labelData = sourceRows[outputColumns].copy()
+
+        temporaryKeys: list[str] = []
+        occupiedNames = set(map(str, goldOutput.columns)) | set(map(str, labelData.columns))
+        for keyIndex, keyColumn in enumerate(keyColumns):
+            temporaryKey = _uniqueColumnName(f"__llm_join_key_{keyIndex}", occupiedNames, set(temporaryKeys))
+            temporaryKeys.append(temporaryKey)
+            occupiedNames.add(temporaryKey)
+            goldOutput[temporaryKey] = goldData[keyColumn].map(_normalizeKeyValue)
+            labelData[temporaryKey] = sourceRows[keyColumn].map(_normalizeKeyValue)
+
+        sourceKeyIndex = pd.MultiIndex.from_frame(labelData[temporaryKeys])
+        goldKeyIndex = pd.MultiIndex.from_frame(goldOutput[temporaryKeys])
+        if not sourceKeyIndex.isin(goldKeyIndex).all():
+            missingCount = int((~sourceKeyIndex.isin(goldKeyIndex)).sum())
+            raise ValueError(f"{missingCount} đánh giá silver không có khóa tương ứng trong tệp gold {goldPath}")
+
+        orderColumn = _uniqueColumnName("__llm_gold_row_order", occupiedNames, set(temporaryKeys))
+        goldOutput[orderColumn] = range(len(goldOutput))
+        updatedData = goldOutput.merge(
+            labelData[temporaryKeys + outputColumns],
+            on=temporaryKeys,
+            how="left",
+            sort=False,
+            validate="one_to_one",
+        )
+        updatedData = updatedData.sort_values(orderColumn, kind="stable")
+        updatedData = updatedData.drop(columns=temporaryKeys + [orderColumn])
+        updatedData.to_csv(goldPath, encoding="utf-8", index=False)
+        updatedPaths.append(goldPath)
+
+    return updatedPaths
+
+
+def llmMain() -> list[Path]:
+    """Chạy toàn bộ quy trình phân loại từ silver rồi cập nhật gold"""
+    silverFiles = readSilverFiles()
+    if not silverFiles:
         raise FileNotFoundError(
             f"Không tìm thấy tệp llm_label.csv nào trong "
-            f"{_projectRoot() / 'data' / 'processed' / 'gold'}"
+            f"{_projectRoot() / 'data' / 'processed' / 'silver'}"
         )
-    mergedDataFrame = mergeGoldFiles(goldFiles)
+    mergedDataFrame = mergeSilverFiles(silverFiles)
+    sourceColumns = [column for column in mergedDataFrame.columns if column not in INTERNAL_COLUMNS]
     geminiClient = getGeminiClient()
     modelClass, jsonSchema, yamlConfig = getSchema()
     stats = processReviews(mergedDataFrame, geminiClient, modelClass, jsonSchema, yamlConfig)
     print(
-        "Verwerking voltooid: "
-        f"succesvol={stats['successful']}, overgeslagen={stats['skipped']}, "
-        f"mislukt={stats['failed']}, totaal={stats['total']}"
+        "Hoàn tất phân loại: "
+        f"thành công={stats['successful']}, bỏ qua={stats['skipped']}, "
+        f"thất bại={stats['failed']}, tổng số={stats['total']}"
     )
     outputDataFrame = readAndFlattenJsonl(stats["output_path"], mergedDataFrame, yamlConfig)
     return exportReviews(outputDataFrame)
