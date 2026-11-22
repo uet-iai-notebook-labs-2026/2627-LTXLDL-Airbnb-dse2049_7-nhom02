@@ -7,6 +7,7 @@ import json
 import os
 import re
 import time
+import logging
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal, Optional, Union
@@ -17,6 +18,8 @@ import yaml
 
 from dotenv import load_dotenv
 load_dotenv()
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
 SUPPORTED_SELECTIONS = {"exactly_one", "zero_or_one", "multi_select"}
@@ -309,22 +312,22 @@ def _buildPrompt(reviewText: str, llmConfig: Mapping[str, Any]) -> str:
     )
 
 
-def readSilverFiles(silverDir: str | Path | None = None) -> list[tuple[str, pd.DataFrame]]:
+def readSilverFiles(silverDir: str | Path | None = None, snapshots: Sequence[str] | None = None,) -> list[tuple[str, pd.DataFrame]]:
     """Đọc mọi tệp llm_label.csv trong silver và lưu đường dẫn tương đối"""
     searchDir = Path(silverDir) if silverDir is not None else _projectRoot() / "data" / "processed" / "silver"
     searchDir = searchDir.resolve()
-    if not searchDir.exists():
-        return []
-    csvPaths = sorted(
-        searchDir.rglob("llm_label.csv"),
-        key=lambda filePath: (
-            filePath.relative_to(searchDir).as_posix().casefold(),
-            filePath.relative_to(searchDir).as_posix(),
-        ),
-    )
+    if snapshots is None:
+        csvPaths = sorted(searchDir.rglob("llm_label.csv"))
+    else:
+        csvPaths = sorted(
+            searchDir / str(snapshot) / "llm_label.csv"
+            for snapshot in snapshots
+        )
     loadedFiles: list[tuple[str, pd.DataFrame]] = []
     encodings = ("utf-8-sig", "utf-8", "cp1252", "latin-1")
     for csvPath in csvPaths:
+        if not csvPath.is_file():
+            raise FileNotFoundError(f"Thiếu tệp Silver cho LLM: {csvPath}")
         relativePath = csvPath.relative_to(searchDir).as_posix()
         lastDecodeError: Exception | None = None
         for encoding in encodings:
@@ -466,15 +469,21 @@ def processReviews(
 
     reviewColumn = _findReviewColumn(mergedDataFrame)
     modelName = os.environ.get("GEMINI_MODEL", DEFAULT_MODEL).strip()
-    if not modelName:
-        raise RuntimeError("GEMINI_MODEL không được để trống")
     successful = 0
     skipped = 0
     failed = 0
+    totalRows = len(mergedDataFrame)
+    logger.info("[LLM] Bắt đầu xử lý %d dòng đánh giá", totalRows)
     with outputFile.open("a", encoding="utf-8", newline="\n") as resultFile, errorFile.open(
         "a", encoding="utf-8", newline="\n"
     ) as failureFile:
         for _, row in mergedDataFrame.iterrows():
+            processedRows = successful + skipped + failed
+            if processedRows and processedRows % 100 == 0:
+                logger.info(
+                    "[LLM] Đã duyệt %d/%d dòng · gán nhãn mới %d · dùng lại %d · lỗi %d",
+                    processedRows, totalRows, successful, skipped, failed,
+                )
             rowId = str(row["_row_id"])
             if rowId in completedIds:
                 skipped += 1
@@ -498,6 +507,11 @@ def processReviews(
                 failureFile.flush()
                 failed += 1
                 continue
+
+            if not modelName:
+                raise RuntimeError("GEMINI_MODEL không được để trống")
+            if geminiClient is None:
+                geminiClient = getGeminiClient()
 
             prompt = _buildPrompt(str(reviewValue), llmConfig)
             lastError: Exception | None = None
@@ -537,21 +551,30 @@ def processReviews(
                     time.sleep(min(2 ** (attempt - 1), 30))
 
             if lastError is not None:
+                errorMessage = _formatApiError(lastError, attempt)
                 failureRecord = {
                     "_row_id": rowId,
                     "_schema_fingerprint": schemaFingerprint,
-                    "error": _formatApiError(lastError, attempt),
+                    "error": errorMessage,
                 }
                 failureFile.write(json.dumps(failureRecord, ensure_ascii=False) + "\n")
                 failureFile.flush()
                 failed += 1
 
-                err_text = f"{lastError}".lower()
-                if "429" in err_text or "resource_exhausted" in err_text or "quota" in err_text:
-                    print(f"\n⚠️ [THÔNG BÁO TẠM DỪNG] Tài khoản đã chạm hạn mức API (HTTP 429 - Too Many Requests).")
-                    print(f"-> Đã gán nhãn thành công: {successful} reviews (toàn bộ đã lưu an toàn vào cache).")
-                    print(f"-> Hãy đổi API key mới hoặc đợi reset quota rồi chạy lại để tiếp tục.\n")
-                    break 
+                statusCode = getattr(lastError, "status_code", None) or getattr(
+                    lastError, "code", None
+                )
+                statusName = getattr(lastError, "status", None)
+
+                if str(statusCode) in {"401", "403"}:
+                    raise RuntimeError(errorMessage) from lastError
+
+                if str(statusCode) == "429" or statusName == "RESOURCE_EXHAUSTED":
+                    logger.warning(
+                        "[LLM] Tạm dừng gọi Gemini do giới hạn API · xuất các nhãn đã có trong %s",
+                        outputFile,
+                    )
+                    break
     return {
         "successful": successful,
         "skipped": skipped,
@@ -770,7 +793,7 @@ def exportReviews(
         if goldPath.is_file():
             goldData = pd.read_csv(goldPath, encoding="utf-8-sig")
         else:
-            goldData = sourceRows.copy()
+            goldData = sourceRows[list(sourceColumns)].copy()
 
         keyColumns = _findReviewKey(sourceRows, goldData)
         goldOutput = goldData.drop(
@@ -804,6 +827,9 @@ def exportReviews(
         )
         updatedData = updatedData.sort_values(orderColumn, kind="stable")
         updatedData = updatedData.drop(columns=temporaryKeys + [orderColumn])
+        snapshot = relativePath.parent.name
+        if snapshot:
+            updatedData["snapshot_date"] = snapshot
         updatedData.to_csv(goldPath, encoding="utf-8", index=False)
         updatedPaths.append(goldPath)
         allGoldFrames.append(updatedData)  
@@ -814,31 +840,52 @@ def exportReviews(
         if "review_id" in combinedDf.columns:
             combinedDf = combinedDf.drop_duplicates(subset=["review_id"]).reset_index(drop=True)
         combinedDf.to_csv(summaryPath, encoding="utf-8-sig", index=False)
-        print(f"-> Đã xuất tệp nhãn LLM tổng hợp vào: {summaryPath}")
+        logger.debug("[LLM] Đã xuất tệp nhãn tổng hợp vào %s", summaryPath)
         updatedPaths.append(summaryPath)
     return updatedPaths
 
 
-def llmMain() -> list[Path]:
-    """Chạy toàn bộ quy trình phân loại từ silver rồi cập nhật gold"""
-    silverFiles = readSilverFiles()
-    if not silverFiles:
+def llmMain(config: Mapping[str, Any] | None = None, *, cacheOnly: bool = False) -> list[Path]:
+    if config is None:
+        modelClass, jsonSchema, config = getSchema()
+        processedDir = _projectRoot() / config["data_processed"]
+    else:
+        processedDir = Path(config["data_processed"])
+        modelClass, _ = _createRootModel(config)
+        jsonSchema = modelClass.model_json_schema()
+
+    silverDir = processedDir / "silver"
+    goldDir = processedDir / "gold"
+    cachePath = processedDir / "llm_cache.jsonl"
+    if cacheOnly and not cachePath.is_file():
         raise FileNotFoundError(
-            f"Không tìm thấy tệp llm_label.csv nào trong "
-            f"{_projectRoot() / 'data' / 'processed' / 'silver'}"
+            f"Thiếu cache nhãn LLM tại {cachePath}. Hãy chạy pipeline không có --skip-llm để tạo cache."
         )
-    mergedDataFrame = mergeSilverFiles(silverFiles)
-    sourceColumns = [column for column in mergedDataFrame.columns if column not in INTERNAL_COLUMNS]
-    geminiClient = getGeminiClient()
-    modelClass, jsonSchema, yamlConfig = getSchema()
-    stats = processReviews(mergedDataFrame, geminiClient, modelClass, jsonSchema, yamlConfig)
-    print(
-        "Hoàn tất phân loại: "
-        f"thành công={stats['successful']}, bỏ qua={stats['skipped']}, "
-        f"thất bại={stats['failed']}, tổng số={stats['total']}"
+
+    silverFiles = readSilverFiles(silverDir, snapshots=config["snapshots"])
+    merged = mergeSilverFiles(silverFiles)
+
+    if merged.empty:
+        raise ValueError(f"Không có đánh giá để gán nhãn trong {silverDir}")
+
+    sourceColumns = [col for col in merged.columns if col not in INTERNAL_COLUMNS]
+    if not cacheOnly:
+        processReviews(merged, None, modelClass, jsonSchema, config, outputPath=cachePath)
+    labelled = readAndFlattenJsonl(cachePath, merged, config)
+
+    outputPaths = exportReviews(labelled, sourceColumns, goldDir=goldDir)
+
+    statusColumn = _classificationStatusColumn(set(sourceColumns))
+    statusCounts = labelled[statusColumn].value_counts()
+
+    logger.info(
+        "[LLM] Đã xuất %d tệp · %d dòng có nhãn · %d dòng lỗi · %d dòng chưa xử lý",
+        len(outputPaths),
+        int(statusCounts.get("classified", 0)),
+        int(statusCounts.get("failed", 0)),
+        int(statusCounts.get("unprocessed", 0)),
     )
-    outputDataFrame = readAndFlattenJsonl(stats["output_path"], mergedDataFrame, yamlConfig)
-    return exportReviews(outputDataFrame, sourceColumns)
+    return outputPaths
 
 
 if __name__ == "__main__":

@@ -11,6 +11,8 @@ from src.download import main as download_data
 from src.qa import main as qa_data
 from src.kpi import main as kpi_data
 from src.viz import main as viz_data
+from src.baseline import baselineMain as baseline_data
+from src.evaluate import evaluateMain as evaluate_data
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +25,11 @@ def main():
         "--config",
         required=True,
         help="Đường dẫn đến file cấu hình YAML",
+    )
+    parser.add_argument(
+        "--skip-llm",
+        action="store_true",
+        help="Dùng nhãn từ cache, không gọi API Gemini",
     )
 
     # 2. Đọc tham số người dùng đã nhập, args.config chứa đường dẫn file
@@ -58,10 +65,19 @@ def main():
     qa_data(config)
     logger.info("[2/5 QA] Đã xuất báo cáo kiểm tra chất lượng dữ liệu")
 
-    # logger.info("[3/5 LLM] Bắt đầu gán nhãn đánh giá")
-    # load_dotenv()
-    # labelled_reviews_path = llm_data(config)
-    # logger.info("[3/5 LLM] Đã xuất kết quả gán nhãn vào %s", labelled_reviews_path)
+    load_dotenv()
+    logger.info(
+        "[3/5 LLM] %s",
+        "Xuất nhãn từ cache" if args.skip_llm else "Bắt đầu gán nhãn đánh giá",
+    )
+    llm_paths = llm_data(config, cacheOnly=args.skip_llm)
+    logger.debug(
+        "[3/5 LLM] Các tệp đã ghi: %s",
+        ", ".join(str(path) for path in llm_paths),
+    )
+
+    baseline_data()
+    evaluate_data()
 
     logger.info("[4/5 KPI] Bắt đầu tính chỉ số")
     kpi_outputs = kpi_data(config)
