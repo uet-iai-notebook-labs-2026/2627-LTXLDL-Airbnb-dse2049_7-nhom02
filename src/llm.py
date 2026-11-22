@@ -762,12 +762,16 @@ def exportReviews(
         if relativePath.is_absolute() or ".." in relativePath.parts or relativePath.name != "llm_label.csv":
             raise ValueError(f"Đường dẫn tệp silver không hợp lệ: {sourcePath}")
         goldPath = (goldRoot / relativePath).resolve()
+        goldPath.parent.mkdir(parents=True, exist_ok=True)
+
         if not goldPath.is_relative_to(goldRoot):
             raise ValueError(f"Đường dẫn đích nằm ngoài thư mục gold: {sourcePath}")
-        if not goldPath.is_file():
-            raise FileNotFoundError(f"Không tìm thấy tệp gold tương ứng với silver: {goldPath}")
+                    
+        if goldPath.is_file():
+            goldData = pd.read_csv(goldPath, encoding="utf-8-sig")
+        else:
+            goldData = sourceRows.copy()
 
-        goldData = pd.read_csv(goldPath, encoding="utf-8-sig")
         keyColumns = _findReviewKey(sourceRows, goldData)
         goldOutput = goldData.drop(
             columns=[column for column in outputColumns if column in goldData.columns]
