@@ -815,7 +815,7 @@ def llmMain() -> list[Path]:
         f"thất bại={stats['failed']}, tổng số={stats['total']}"
     )
     outputDataFrame = readAndFlattenJsonl(stats["output_path"], mergedDataFrame, yamlConfig)
-    return exportReviews(outputDataFrame)
+    return exportReviews(outputDataFrame, sourceColumns)
 
 
 if __name__ == "__main__":

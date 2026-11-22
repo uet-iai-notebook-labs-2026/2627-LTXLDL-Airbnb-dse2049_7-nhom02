@@ -1,0 +1,3 @@
+﻿Phương pháp,Accuracy,F1-score,Số mẫu,Số lỗi,Số từ TB/review,Chi phí 1 mốc (USD),Chi phí 4 mốc (USD),Chi phí 4 mốc (VND)
+Baseline (Keyword Matching),0.94,0.6076,100,6,48.33,0.0,0.0,0.0
+LLM (Gemini),0.9571,0.759,70,3,48.33,35.02,140.08,3502076.0
