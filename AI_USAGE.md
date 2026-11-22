@@ -18,23 +18,6 @@ logic xử lý dữ liệu và trình bày tài liệu.
 
 ## II. CÁC PROMPT THEN CHỐT VÀ CÁCH SỬ DỤNG KẾT QUẢ
 
-### 0. Mẫu [Mục đích sử dụng]
-
-**Công cụ / Model:**  
-
-**Tệp liên quan:** [Ví dụ: src/qa.py]
-
-**Prompt then chốt:**
-> [Ghi lại prompt đã sử dụng.]
-
-**Kết quả AI hỗ trợ:**
-> [Mô tả ngắn gọn đoạn code, lời giải thích AI đưa ra.]
-
-**Cách nhóm sử dụng:**
-> [Ghi rõ phần đã áp dụng, chỉnh sửa, tự bổ sung hoặc loại bỏ.]
-
----
-
 ### 1. Hỗ trợ phát hiện và sửa lỗi
 
 **Công cụ / Model:** Codex 
@@ -100,23 +83,27 @@ logic xử lý dữ liệu và trình bày tài liệu.
 **Cách nhóm sử dụng:**
 > Nhóm sử dụng gợi ý để tổ chức lại mã làm sạch theo định dạng của từng nhóm cột. Các phép biến đổi được đối chiếu với quy chuẩn QA, cấu hình và dữ liệu thực tế trước khi áp dụng.
 
-## III. SAI SÓT CỦA AI VÀ CÁCH XỬ LÝ
+---
 
-### Trường hợp 0: Mẫu [Tên vấn đề, nếu có]
+### 5. Cải tiến trực quan hóa biểu đồ Doanh thu theo vùng phân tích qua các snapshot(KPI 4)
 
-**Đề xuất của AI:**
-> [...]
+**Công cụ / Model:**  Gemini 4 Neon
 
-**Cách nhóm phát hiện:**
-> [...]
+**Tệp liên quan:** src/viz.py, data/processed/kpi_4_by_area.csv, figures/kpi4_revenue_by_region.png
 
-**Cách sửa:**
-> [...]
+**Prompt then chốt:**
+> Kiểu biểu đồ nào trình bày truyền tải được ý nghĩa tốt hơn cho người xem. Tôi thấy dạng biểu đồ này không tốt (nhất là 1 mốc có tận 4 cột). Dựa vào dữ liệu, thử tạo biểu đồ Heatmap (Bản đồ nhiệt có ghi số) và Biểu đồ đường cho tôi xem và so sánh xem cái nào tốt nhất.
 
-**Kết quả sau khi sửa:**
-> [...]
+**Kết quả AI hỗ trợ:**
+> AI phân tích nhược điểm của biểu đồ cột nhóm cũ (32 cột đứng sát nhau cho 8 vùng × 4 mốc, khó theo dõi xu hướng thời gian) và đề xuất 3 phương án thay thế: Heatmap, Multi-line chart và Small Multiples. Sau đó, AI đọc dữ liệu thực tế từ kpi_4_by_area.csv, vẽ song song 2 biểu đồ Heatmap và Multi-line chart để so sánh trực quan.
+
+**Cách nhóm sử dụng:**
+> Nhóm đối chiếu trực tiếp 2 biểu đồ thử nghiệm trên dữ liệu thật, quyết định chọn phương án 2 (Multi-line chart tô đậm Top 4 vùng có doanh thu cao nhất tại snapshot mới nhất, làm mờ 4 vùng còn lại và gắn nhãn trực tiếp ở đầu mút bên phải).
 
 ---
+
+## III. SAI SÓT CỦA AI VÀ CÁCH XỬ LÝ
+
 
 ### Trường hợp 1: Bỏ qua bước tải dữ liệu khi thư mục đã tồn tại
 
@@ -162,5 +149,23 @@ logic xử lý dữ liệu và trình bày tài liệu.
 
 **Kết quả sau khi sửa:**
 > Bước làm sạch khoảng trắng được điều chỉnh để giữ lại dấu câu và emoji, bảo toàn thêm thông tin ngữ nghĩa của review cho quá trình gán nhãn.
+
+---
+
+### Trường hợp 4: Đề xuất của AI chưa tối ưu cho mục tiêu thể hiện xu hướng chuỗi thời gian ở KPI 4
+
+**Đề xuất của AI:**
+> Khi nhóm phản ánh biểu đồ cột nhóm ở kpi4_revenue_by_region.png khó đọc, AI ban đầu khuyên dùng Phương án 1: Heatmap (Bản đồ nhiệt có ghi số) làm lựa chọn ưu tiên.
+
+**Cách nhóm phát hiện:**
+> Nhóm không áp dụng ngay mà cung cấp dữ liệu kpi_4_by_area.csv yêu cầu AI vẽ thử cả hai phương án để đối chiếu. Khi quan sát hình thực tế, nhóm nhận thấy Heatmap tuy hiện rõ số từng ô nhưng khó cảm nhận trực quan độ dốc tăng/giảm, tính mùa vụ theo quý và sự phân tầng giữa các nhóm vùng bằng biểu đồ đường.
+
+**Cách sửa:**
+> Nhóm loại bỏ đề xuất ưu tiên ban đầu của AI (Heatmap) và chọn Phương án 2 (Biểu đồ đường Multi-line chart). Nhóm đưa 4 mốc snapshot lên trục hoành, tô màu nổi bật Top 4 vùng dẫn đầu, làm mờ 4 vùng thấp hơn và tự động giãn nhãn ở cuối đường để tránh đè chữ.
+
+**Kết quả sau khi sửa:**
+> Biểu đồ mới trong kpi4_revenue_by_region.png thoáng mắt hơn hẳn, giúp người đọc nhận ra ngay 3 thông điệp chính: thị trường tách thành 2 tầng doanh thu rõ rệt, đỉnh mùa vụ rơi vào mốc 2026-03-30 (đặc biệt là cú bứt tốc của A06), và sự đổi ngôi giữa A01 với A05 tại mốc 2026-06-29.
+
+---
 
 ## END 
