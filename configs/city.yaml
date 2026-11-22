@@ -112,7 +112,7 @@ qa:
       name: "Extreme Price Outlier"
       group: "Ngoại lai"
       flag: "PRICE_OUTLIER"
-      description: "Đơn giá trên mỗi đầu khách (price / accommodates) vượt biên trên IQR (Q3 + 1.5 * IQR) hoặc price <= 0"
+      description: "Đơn giá trên mỗi đầu khách (price / accommodates) vượt biên trên IQR (Q3 + 3 * IQR) hoặc price <= 0"
       impact_kpis: ["kpi_2", "kpi_4"]
       tables: 
         listings:
